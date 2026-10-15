@@ -283,6 +283,27 @@ StreamService *current_service() {
 std::mutex g_create;  // one instance is set up at a time
 HMODULE g_mod;
 bool g_verbose;
+
+// THX's reverb shuffles its reflection directions with its own (static) C
+// runtime's rand(), whose state is per thread. Each instance gets its own
+// state, swapped in around the calls that draw from it, so every instance
+// behaves like the first stream in a fresh process however many came before
+// (research/THX_GLOBAL_STATE.md).
+BYTE *(*thx_getptd)();          // the DLL's _getptd()
+void **thx_engine_singleton;    // DAT_180701bc0, built by the first renderer
+
+template <class F> void with_rand_state(unsigned &state, F f) {
+    if (!thx_getptd) {
+        f();
+        return;
+    }
+    unsigned *slot = (unsigned *)(thx_getptd() + 0x28);  // _rand_state
+    unsigned saved = *slot;
+    *slot = state;
+    f();
+    state = *slot;
+    *slot = saved;
+}
 HRESULT(WINAPI *real_CoCreateInstance)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *);
 LSTATUS(WINAPI *real_RegQueryValueExW)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 HANDLE(WINAPI *real_OpenEventW)(DWORD, BOOL, LPCWSTR);
@@ -370,6 +391,7 @@ struct ThxApo::Impl {
     bool running = false;
     Blob stream, device, comm;
     StreamService service;
+    unsigned rand_state = 1;  // THX's rand() state for this instance (see with_rand_state)
 };
 
 bool ThxApo::load(const wchar_t *dll_path) {
@@ -389,6 +411,15 @@ bool ThxApo::load(const wchar_t *dll_path) {
         real_CreateEventW = (decltype(real_CreateEventW))patch_import(g_mod, "kernel32.dll", "CreateEventW", (void *)hook_CreateEventW);
         patch_import(g_mod, "advapi32.dll", "EventWriteTransfer", (void *)hook_EventWriteTransfer);
         if (verbose) *(volatile UINT *)((BYTE *)g_mod + 0x604000) = 6;  // TraceLogging LevelPlus1 (DAT_180604000)
+        // Find _getptd through the call in rand(), so a different DLL build
+        // is left alone instead of corrupted.
+        BYTE *r = (BYTE *)g_mod + 0x36848c;
+        static const BYTE sig[] = {0x48, 0x83, 0xEC, 0x28, 0xE8};
+        static const BYTE tail[] = {0x69, 0x48, 0x28, 0xFD, 0x43, 0x03, 0x00};
+        if (!memcmp(r, sig, sizeof(sig)) && !memcmp(r + 9, tail, sizeof(tail))) {
+            thx_getptd = (BYTE * (*)())(r + 9 + *(INT32 *)(r + 5));
+            thx_engine_singleton = (void **)((BYTE *)g_mod + 0x701bc0);
+        }
         if (!real_CoCreateInstance) {
             fprintf(stderr, "openthx: unexpected THX DLL (no CoCreateInstance import)\n");
             return false;
@@ -465,7 +496,14 @@ bool ThxApo::start(int in_channels, int frames) {
     APO_CONNECTION_DESCRIPTOR in_desc{APO_CONNECTION_BUFFER_TYPE_ALLOCATED, (UINT_PTR)m.in_buf.data(), (UINT32)frames, m.in_fmt, APO_CONNECTION_DESCRIPTOR_SIGNATURE};
     APO_CONNECTION_DESCRIPTOR out_desc{APO_CONNECTION_BUFFER_TYPE_ALLOCATED, (UINT_PTR)m.out_buf.data(), (UINT32)frames, m.out_fmt, APO_CONNECTION_DESCRIPTOR_SIGNATURE};
     APO_CONNECTION_DESCRIPTOR *ins[] = {&in_desc}, *outs[] = {&out_desc};
-    if (FAILED(m.cfg->LockForProcess(1, ins, 1, outs))) return false;
+    // The first renderer in a process draws 48 values for THX's engine
+    // singleton before its own; later ones start where it stood then.
+    m.rand_state = 1;
+    if (thx_engine_singleton && *thx_engine_singleton)
+        for (int i = 0; i < 48; i++) m.rand_state = m.rand_state * 0x343fd + 0x269ec3;
+    HRESULT locked = E_FAIL;
+    with_rand_state(m.rand_state, [&] { locked = m.cfg->LockForProcess(1, ins, 1, outs); });
+    if (FAILED(locked)) return false;
     m.running = true;
 
     for (int i = 0; i < 300 && !svc.stream_fetches; i++) Sleep(10);
@@ -503,7 +541,7 @@ void ThxApo::process(const float *in, float *out) {
     APO_CONNECTION_PROPERTY ip{(UINT_PTR)m.in_buf.data(), (UINT32)m.frames, BUFFER_VALID, APO_CONNECTION_PROPERTY_SIGNATURE};
     APO_CONNECTION_PROPERTY op{(UINT_PTR)m.out_buf.data(), 0, BUFFER_INVALID, APO_CONNECTION_PROPERTY_SIGNATURE};
     APO_CONNECTION_PROPERTY *ips[] = {&ip}, *ops[] = {&op};
-    m.rt->APOProcess(1, ips, 1, ops);
+    with_rand_state(m.rand_state, [&] { m.rt->APOProcess(1, ips, 1, ops); });
     memcpy(out, m.out_buf.data(), m.out_buf.size() * sizeof(float));
 }
 

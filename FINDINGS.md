@@ -236,3 +236,16 @@ compares loopback recordings of the headphones; offline renders with
   offline render; not yet compared with Razer's toggle itself).
 - Full matrix on a freshly started engine (OPENTHX_NO_FADE=1 to leave out
   the intended fade-in after a switch): all eight signals bit-identical.
+
+### THX's per-thread rand() state (research/THX_GLOBAL_STATE.md)
+
+- THX's reverb shuffles its reflection directions with rand() from its
+  statically linked C runtime, whose state is per thread. Each new THX
+  instance on a thread therefore got a different shuffle (-37 dB in
+  spatial mode); this also explains real THX's -38 dB run-to-run variation
+  inside audiodg. Device settings (virtualizer off) are unaffected.
+- ThxApo now keeps a rand() state per instance and swaps it in around
+  LockForProcess and APOProcess, so every instance behaves like the first
+  stream in a fresh process: later and concurrent instances are
+  bit-identical to a single one, and live app pipes equal a fresh offline
+  replay of their input.
