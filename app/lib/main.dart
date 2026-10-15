@@ -172,8 +172,8 @@ class SettingsEditor extends ChangeNotifier {
   Future<void> load() async {
     _loading = true;
     try {
-      final (stream, device) = await engine.fetchSettings();
-      settings = ThxSettings(stream, device);
+      final (stream, device, comm) = await engine.fetchSettings();
+      settings = ThxSettings(stream, device, comm);
       _loadedVersion = engine.settingsVersion;
       preset = eqPresets.entries.firstWhere((e) => _same(e.value, settings!.eq), orElse: () => const MapEntry('Custom', [])).key;
       notifyListeners();
@@ -194,7 +194,7 @@ class SettingsEditor extends ChangeNotifier {
     change(s);
     notifyListeners();
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 120), () => engine.sendSettings(s.streamBytes(), s.deviceBytes()));
+    _debounce = Timer(const Duration(milliseconds: 120), () => engine.sendSettings(s.streamBytes(), s.deviceBytes(), s.commBytes()));
   }
 
   @override
@@ -790,8 +790,8 @@ class CalibrationPage extends StatefulWidget {
 class _CalibrationPageState extends State<CalibrationPage> {
   int selected = 0;
 
-  static const names = ['Front left', 'Front right', 'Center', 'Subwoofer', 'Rear left', 'Rear right', 'Side left', 'Side right'];
-  static const short = ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'];
+  static const names = Calibration.names;
+  static const short = Calibration.short;
 
   @override
   Widget build(BuildContext context) {
@@ -806,8 +806,8 @@ class _CalibrationPageState extends State<CalibrationPage> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         const CardTitle('Calibration'),
         const SizedBox(height: 12),
-        const Text('Place the virtual speakers where you hear them. Pick a speaker to set its volume. '
-            'Distance moves all speakers closer or further.'),
+        const Text('Place the virtual speakers where you hear them. Pick a speaker to set its angle, distance and volume. '
+            'Distance below moves all speakers closer or further.'),
         const SizedBox(height: 16),
         Container(
           padding: const EdgeInsets.all(14),
@@ -818,13 +818,42 @@ class _CalibrationPageState extends State<CalibrationPage> {
               Text('${sel.gainDb > 0 ? '+' : ''}${sel.gainDb.round()} dB', style: _mono),
             ]),
             Slider(
-              value: sel.gainDb.clamp(-12, 12).toDouble(),
-              min: -12,
-              max: 12,
-              divisions: 24,
+              value: sel.gainDb.clamp(Calibration.minGainDb, Calibration.maxGainDb).toDouble(),
+              min: Calibration.minGainDb,
+              max: Calibration.maxGainDb,
+              divisions: 18,
               semanticFormatterCallback: (v) => '${names[sel.channel.clamp(0, 7)]} volume ${v.round()} dB',
-              onChanged: (v) => editor.edit((x) => x.setSpeakerGain(sel.channel, v)),
+              onChanged: (v) => editor.edit((x) => x.setSpeakerGain(sel.channel, v.roundToDouble())),
             ),
+            if (sel.channel != 3) ...[
+              Row(children: [
+                const Expanded(child: Text('Angle', style: TextStyle(fontWeight: FontWeight.w800))),
+                Text('${sel.azimuth.round()}°', style: _mono),
+              ]),
+              Builder(builder: (context) {
+                final (lo, hi) = Calibration.sectors[sel.channel.clamp(0, 7)];
+                return Slider(
+                  value: sel.azimuth.clamp(lo, hi).toDouble(),
+                  min: lo,
+                  max: hi,
+                  divisions: (hi - lo).round(),
+                  semanticFormatterCallback: (v) => '${names[sel.channel.clamp(0, 7)]} angle ${v.round()} degrees',
+                  onChanged: (v) => editor.edit((x) => x.setSpeakerAzimuth(sel.channel, v.roundToDouble())),
+                );
+              }),
+              Row(children: [
+                const Expanded(child: Text('Speaker distance', style: TextStyle(fontWeight: FontWeight.w800))),
+                Text('${(sel.range * 100).round()}', style: _mono),
+              ]),
+              Slider(
+                value: (sel.range * 100).clamp(0, 100).toDouble(),
+                min: 0,
+                max: 100,
+                divisions: 100,
+                semanticFormatterCallback: (v) => '${names[sel.channel.clamp(0, 7)]} distance ${v.round()}',
+                onChanged: (v) => editor.edit((x) => x.setSpeakerRange(sel.channel, v.roundToDouble() / 100)),
+              ),
+            ],
           ]),
         ),
         const SizedBox(height: 16),
@@ -840,16 +869,18 @@ class _CalibrationPageState extends State<CalibrationPage> {
               value: distance,
               min: 0,
               max: 100,
+              divisions: 100,
               semanticFormatterCallback: (v) => 'Distance ${v.round()}',
-              onChanged: (v) => editor.edit((x) => x.setDistance(v / 100)),
+              onChanged: (v) => editor.edit((x) => x.setDistance(v.roundToDouble() / 100)),
             ),
           ]),
         ),
         const SizedBox(height: 16),
         BrutalButton(
-          label: 'RESET TO PROFILE',
+          label: 'RESET',
           color: Palette.pink,
-          onPressed: () => editor.engine.setProfile(editor.engine.status.profile),
+          semanticLabel: 'Reset calibration to defaults',
+          onPressed: () => editor.edit((x) => x.resetCalibration()),
         ),
       ]),
     );
@@ -883,7 +914,7 @@ class _CalibrationPageState extends State<CalibrationPage> {
             ),
             for (final sp in speakers)
               if (sp.channel != 3) // the subwoofer has no position
-                _speaker(sp, distance, sp.channel == sel.channel),
+                _speaker(sp, sp.channel == sel.channel),
           ]),
         ),
       ),
@@ -891,8 +922,8 @@ class _CalibrationPageState extends State<CalibrationPage> {
     return Columns(left: controls, right: field);
   }
 
-  Widget _speaker(Speaker sp, double distance, bool isSelected) {
-    final r = 40 + distance * 1.2;
+  Widget _speaker(Speaker sp, bool isSelected) {
+    final r = 40 + (sp.range * 100).clamp(0, 100) * 1.2;
     final a = sp.azimuth * math.pi / 180;
     final x = 170 + r * math.sin(a), y = 170 - r * math.cos(a);
     return Positioned(

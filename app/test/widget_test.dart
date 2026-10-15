@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openthx/engine.dart';
@@ -7,6 +8,28 @@ import 'package:openthx/pb.dart';
 import 'package:openthx/settings.dart';
 
 void main() {
+  test('vocal clarity is stored in the comm settings, as Razer does', () {
+    final s = ThxSettings(Uint8List(0), Uint8List(0), Uint8List.fromList([8, 1]));
+    s.setEffect(Effect.vocal, on: true, level: 0.5);
+    final comm = Pb.parse(s.commBytes());
+    expect(comm.boolean(F.voiceClarityOn), isTrue);
+    expect(comm.float(F.voiceClarityLevel), 0.5);
+    expect(s.effectOn(Effect.vocal), isTrue);
+    expect(s.stream.msg(F.globalSettings), isNull);
+  });
+
+  test('calibration follows Razer: sectors, reset, per-speaker distance', () {
+    final s = ThxSettings(File('../profiles/device.pb').readAsBytesSync(), Uint8List(0));
+    s.setSpeakerAzimuth(0, -100); // front left is limited to -60..-15
+    expect(s.speakers[0].azimuth, -60);
+    s.setSpeakerRange(4, 0);
+    expect(s.speakers[4].range, closeTo(0.0001, 1e-7));
+    s.setSpeakerGain(2, 5);
+    s.resetCalibration();
+    expect(s.speakers.map((x) => x.azimuth).toList(), Calibration.defaultAzimuth);
+    expect(s.speakers.every((x) => (x.range - 0.53).abs() < 1e-6 && x.gainDb == 0), isTrue);
+  });
+
   test('status carries per-app sound modes', () {
     final st = EngineStatus.fromJson({
       'settings_version': 3,

@@ -774,8 +774,8 @@ std::string status_json(State &st) {
 // object per line):
 //   {"cmd":"set_profile","name":"Valorant_COM"}
 //   {"cmd":"set_mode","mode":"openthx"|"thx"|"bypass"}
-//   {"cmd":"get_settings"}  -> {"type":"settings","profile":..,"stream":b64,"device":b64}
-//   {"cmd":"set_settings","stream":b64,"device":b64[,"name":..]}  edited settings
+//   {"cmd":"get_settings"}  -> {"type":"settings","profile":..,"stream":b64,"device":b64,"comm":b64}
+//   {"cmd":"set_settings","stream":b64,"device":b64[,"comm":b64][,"name":..]}  edited settings
 //   {"cmd":"set_app_mode","app":"RDR2.exe","mode":"stereo"|"spatial"|"IMM"|"COM"}
 //   {"cmd":"import_razer"}  copy Razer THX's settings and app modes into openTHX
 void control_server(State &st, int port, std::atomic<bool> &quit) {
@@ -837,11 +837,14 @@ void control_server(State &st, int port, std::atomic<bool> &quit) {
                         }
                     } else if (cmd == "get_settings") {
                         reply = "{\"type\":\"settings\",\"profile\":\"" + json_escape(st.profile) + "\",\"stream\":\"" +
-                                base64_encode(st.stream) + "\",\"device\":\"" + base64_encode(st.device) + "\"}\n";
+                                base64_encode(st.stream) + "\",\"device\":\"" + base64_encode(st.device) + "\",\"comm\":\"" +
+                                base64_encode(st.comm) + "\"}\n";
                     } else if (cmd == "set_settings") {
                         st.next_stream = base64_decode(json_get(msg, "stream"));
                         st.next_device = base64_decode(json_get(msg, "device"));
-                        st.next_comm = st.comm;
+                        // Comm settings hold Vocal Clarity, which THX applies to every stream.
+                        st.next_comm = base64_decode(json_get(msg, "comm"));
+                        if (st.next_comm.empty()) st.next_comm = st.comm;
                         std::string name = json_get(msg, "name");
                         st.next_name = name.empty() ? st.profile : name;
                         st.pending_blobs = !st.next_stream.empty();
@@ -1219,7 +1222,10 @@ int main(int argc, char **argv) {
                 device = next_device;
                 write_file(profile_path("device"), device);
             }
-            if (!next_comm.empty()) comm = next_comm;
+            if (!next_comm.empty() && next_comm != comm) {
+                comm = next_comm;
+                write_file(profile_path("comm"), comm);
+            }
             auto it = std::find_if(pipes.begin(), pipes.end(), [&](auto &p) { return p->exe == focus; });
             std::string path = it != pipes.end() ? (*it)->stream_path : "";
             if (!path.empty() && next_stream != device) write_file(path, next_stream);

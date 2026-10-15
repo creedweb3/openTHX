@@ -217,18 +217,26 @@ class EngineClient extends ChangeNotifier {
   int settingsVersion = 0;
   Completer<Map<String, dynamic>>? _settings;
 
-  /// The stream and device settings in use, as Settings protobuf bytes.
-  Future<(Uint8List, Uint8List)> fetchSettings() async {
+  /// The stream, device and comm settings in use, as protobuf bytes.
+  Future<(Uint8List, Uint8List, Uint8List)> fetchSettings() async {
     _settings ??= Completer();
     final pending = _settings!;
     _send({'cmd': 'get_settings'});
     final msg = await pending.future.timeout(const Duration(seconds: 3));
-    return (base64Decode(msg['stream'] as String), base64Decode(msg['device'] as String));
+    return (
+      base64Decode(msg['stream'] as String),
+      base64Decode(msg['device'] as String),
+      base64Decode(msg['comm'] as String? ?? ''),
+    );
   }
 
   /// Apply edited settings (EQ, effects, calibration).
-  void sendSettings(Uint8List stream, Uint8List device) =>
-      _send({'cmd': 'set_settings', 'stream': base64Encode(stream), 'device': base64Encode(device)});
+  void sendSettings(Uint8List stream, Uint8List device, Uint8List comm) => _send({
+        'cmd': 'set_settings',
+        'stream': base64Encode(stream),
+        'device': base64Encode(device),
+        'comm': base64Encode(comm),
+      });
 
   void setProfile(String name) => _send({'cmd': 'set_profile', 'name': name});
 
