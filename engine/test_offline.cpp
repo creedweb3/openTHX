@@ -27,6 +27,10 @@ int main(int argc, char **argv) {
     if (argc < 5) return 2;
     int ch = atoi(argv[2]);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (getenv("OPENTHX_PROBE")) {  // an instance loaded and dropped first, as the engine does at start-up
+        openthx::ThxApo probe;
+        if (!probe.load(L"C:\\Windows\\System32\\RZTHXHPAPO.dll")) return 1;
+    }
     openthx::ThxApo thx;
     if (!thx.load(L"C:\\Windows\\System32\\RZTHXHPAPO.dll")) return 1;
     thx.set_settings(read_file(argv[4]), argc > 5 ? read_file(argv[5]) : openthx::Blob(), argc > 6 ? read_file(argv[6]) : openthx::Blob());
@@ -41,6 +45,7 @@ int main(int argc, char **argv) {
         size_t n = frames - pos < 480 ? frames - pos : 480;
         std::fill(block_in.begin(), block_in.end(), 0.0f);
         memcpy(block_in.data(), in + pos * ch, n * ch * sizeof(float));
+        if (getenv("OPENTHX_REALTIME")) Sleep(10);  // paced like live audio
         thx.process(block_in.data(), block_out.data());
         fwrite(block_out.data(), sizeof(float), block_out.size(), out);
     }

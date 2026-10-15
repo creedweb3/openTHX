@@ -186,3 +186,24 @@ compares loopback recordings of the headphones; offline renders with
 - The MFX resampler (used when the headphones do not run at 48 kHz) is
   documented in `research/MFX_RESAMPLER.md` and reproduced in
   `engine/thx_mfx_resampler.h`. It is not used while the Px7 runs at 48 kHz.
+
+## Engine v2: per-app capture (2026-10-15)
+
+- VB-Cable's integer path limits input accuracy to about -95 dB (24-bit)
+  and it rejects float formats. THX is chaotically sensitive: changing 8 %
+  of input samples by one float step changes its output by -73 dB.
+- The engine now captures each app on the cable with Windows' process
+  loopback (8 channels, float): bit-exact, after the app's session volume.
+  Each app gets its own THX instance in its own mode and its output is
+  mixed, as Windows runs one THX effect per stream.
+- Windows applies an app's volume as exactly fl32(x * v) after THX. The
+  engine undoes it before THX and re-applies it after. The multiply loses
+  information (19-58 % of samples map from more than one input), so this
+  is exact only at 100 % (and powers of two such as 50 %).
+- Live A/B through the same output (tools/ab_real.py, app in Stereo mode,
+  which real THX currently applies to every app): at 100 % app volume real
+  THX and openTHX are bit-identical (null -400 dB in every window); at 20 %
+  the difference is -73 dB.
+- Windows' audio engine limits the headphone mix near full scale (THX
+  output peaks at 1.0 are recorded at 0.986); real THX goes through the
+  same limiter, so comparisons must use recordings of both paths.

@@ -39,11 +39,13 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "app_pipes.h"
 #include "thx_mfx_resampler.h"
 
 namespace {
@@ -951,38 +953,50 @@ int main(int argc, char **argv) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IMMDeviceEnumerator *en = nullptr;
     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&en);
-    IMMDevice *in_dev = find_device(en, eCapture, widen(in_name), &st.input_name);
+    IMMDevice *cable_dev = find_device(en, eRender, widen(vol_name), &st.input_name);
     IMMDevice *out_dev = find_device(en, eRender, widen(out_name), &st.output_name);
-    if (!in_dev || !out_dev) {
-        fprintf(stderr, "openthx: %s '%s' not found\n", !in_dev ? "input device" : "output device", !in_dev ? in_name.c_str() : out_name.c_str());
+    if (!cable_dev || !out_dev) {
+        fprintf(stderr, "openthx: output device '%s' not found\n", !cable_dev ? vol_name.c_str() : out_name.c_str());
         return 1;
     }
     IAudioEndpointVolume *volume = nullptr, *out_volume = nullptr;
-    AppVolume app_volume;
-    if (IMMDevice *vol_dev = find_device(en, eRender, widen(vol_name))) {
-        vol_dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&volume);
-        app_volume.open(vol_dev);
-    }
+    cable_dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&volume);
     out_dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&out_volume);
+    AppVolume app_volume;  // the app shown in the UI: the loudest one playing
+    app_volume.open(cable_dev);
+    IAudioSessionManager2 *sessions = app_volume.manager;
+    // Apps are captured with the cable's channel count, so Windows does not
+    // downmix them (games see 7.1 speakers on the cable).
+    int channels = 2;
+    {
+        IAudioClient *probe = nullptr;
+        WAVEFORMATEX *mix = nullptr;
+        if (SUCCEEDED(cable_dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void **)&probe)) && SUCCEEDED(probe->GetMixFormat(&mix))) {
+            channels = std::min<int>(mix->nChannels, 8);
+            CoTaskMemFree(mix);
+        }
+        if (probe) probe->Release();
+    }
 
-    Stream cap, ren;
-    if (!open_stream(in_dev, cap, "input", false) || !open_stream(out_dev, ren, "output", true)) return 1;
+    Stream ren;
+    if (!open_stream(out_dev, ren, "output", true)) return 1;
     // Compare = switching Windows' output between the cable (openTHX) and the
     // real THX Spatial device, so apps go through one or the other.
     {
         std::lock_guard<std::mutex> g(st.lock);
-        if (IMMDevice *d = find_device(en, eRender, widen(vol_name))) st.cable_id = device_id(d);
+        st.cable_id = device_id(cable_dev);
         if (IMMDevice *d = find_device(en, eRender, widen(thx_name))) st.thx_id = device_id(d);
         st.thx_available = !st.thx_id.empty();
     }
-    fprintf(stderr, "openthx: %s -> THX -> %s%s\n", st.input_name.c_str(), st.output_name.c_str(),
+    fprintf(stderr, "openthx: apps on %s -> THX -> %s%s\n", st.input_name.c_str(), st.output_name.c_str(),
             st.thx_available ? " (compare with real THX available)" : "");
 
-    openthx::ThxApo thx;
-    thx.verbose = verbose;
-    if (!thx.load(dll.c_str())) return 1;
-    thx.set_settings(stream, device, comm);
-    if (cap.channels > 8 || !thx.start(cap.channels, kBlock)) return 1;
+    // Load the DLL once up front, so a missing or different DLL is reported now.
+    {
+        openthx::ThxApo probe;
+        probe.verbose = verbose;
+        if (!probe.load(dll.c_str())) return 1;
+    }
     // THX's MFX resampler, one per ear, when the headphones run at another rate.
     ThxMfxResampler resample[2];
     const int out_block = (int)((float)ren.rate / 100.0 + 0.5);  // frames per 10 ms block, as the MFX computes it
@@ -993,8 +1007,8 @@ int main(int argc, char **argv) {
         for (auto &r : resample) r.init(kRate, exact ? table.data() : nullptr);
         fprintf(stderr, "openthx: output at %d Hz through THX's resampler (%s table)\n", ren.rate, exact ? "DLL" : "formula");
     }
-    fprintf(stderr, "openthx: running %s, %d -> 2 channels, output %d Hz, control on 127.0.0.1:%d. Type 'quit' to stop.\n",
-            profile.c_str(), cap.channels, ren.rate, port);
+    fprintf(stderr, "openthx: running, %d -> 2 channels per app, output %d Hz, control on 127.0.0.1:%d. Type 'quit' to stop.\n",
+            channels, ren.rate, port);
 
     st.stream = stream;
     st.device = device;
@@ -1007,15 +1021,75 @@ int main(int argc, char **argv) {
             if (line == "quit") quit = true;
     });
 
-    std::vector<float> in_fifo, block_in((size_t)kBlock * cap.channels), block_out((size_t)kBlock * 2), raw((size_t)kBlock * 2);
+    // Settings for one app: a profile picked by hand (`override`) applies to
+    // every app; otherwise each app uses its own mode. The key says which
+    // settings a pipe has, so it is only updated when they change.
+    std::string override_profile = profile_given ? profile : "";
+    auto settings_for = [&](const std::string &exe, openthx::Blob &s, std::string &path, std::string &key) {
+        path.clear();
+        if (override_profile == kRazerDevice || override_profile == kRazerLive) {
+            openthx::Blob d, c;
+            razer_settings(override_profile == kRazerLive ? exe : "", s, d, c);
+            key = override_profile + ":" + std::string(s.begin(), s.end());
+        } else if (!override_profile.empty()) {
+            path = profile_path(override_profile);
+            s = read_file(path);
+            key = "profile:" + override_profile;
+        } else {
+            std::string m = effective_mode(st, exe);
+            s = mode_settings(exe, m, device, path);
+            key = "mode:" + m + ":" + path;
+        }
+        key += "|" + std::string(device.begin(), device.end()) + "|" + std::string(comm.begin(), comm.end()) + "|" +
+               std::string(s.begin(), s.end());
+    };
+    std::vector<std::unique_ptr<openthx::AppPipe>> pipes;
+    auto apply_settings = [&](openthx::AppPipe &p) {
+        openthx::Blob s;
+        std::string path, key;
+        settings_for(p.exe, s, path, key);
+        if (s.empty() || key == p.settings_key) return;
+        p.settings_key = key;
+        p.stream_path = path;
+        p.thx.set_settings(s, device, comm);
+    };
+    auto start_pipe = [&](const openthx::AppSession &a) -> bool {
+        auto p = std::make_unique<openthx::AppPipe>();
+        p->pid = a.pid;
+        p->exe = a.exe;
+        p->volume = p->gain = a.volume;
+        p->client = openthx::open_process_loopback(a.pid, channels, p->event);
+        if (!p->client || FAILED(p->client->GetService(__uuidof(IAudioCaptureClient), (void **)&p->capture))) {
+            fprintf(stderr, "openthx: cannot capture %s (pid %lu)\n", a.exe.c_str(), (unsigned long)a.pid);
+            return false;
+        }
+        openthx::Blob s;
+        std::string key;
+        settings_for(a.exe, s, p->stream_path, key);
+        p->settings_key = key;
+        p->thx.verbose = verbose;
+        if (!p->thx.load(dll.c_str())) return false;
+        p->thx.set_settings(s, device, comm);
+        if (!p->thx.start(channels, kBlock)) {
+            fprintf(stderr, "openthx: THX failed to start for %s\n", a.exe.c_str());
+            return false;
+        }
+        p->client->Start();
+        p->last_data = GetTickCount64();
+        fprintf(stderr, "openthx: %s (pid %lu) playing\n", a.exe.c_str(), (unsigned long)a.pid);
+        pipes.push_back(std::move(p));
+        return true;
+    };
+    std::map<DWORD, ULONGLONG> failed_pids;  // do not retry a failing app every 50 ms
+    const char *dump_dir = getenv("OPENTHX_DUMP");
+
+    std::vector<float> block_in((size_t)kBlock * channels), block_out((size_t)kBlock * 2), mix((size_t)kBlock * 2),
+        raw((size_t)kBlock * 2);
     const size_t max_queue = (size_t)kBlock * 2 * 10;  // > 100 ms queued: the clocks drifted apart
     int exit_code = 0;
-    float app_gain = 1.0f;
     HeadphoneMeter meter;
     if (!meter.open(out_dev)) fprintf(stderr, "openthx: headphone level meter unavailable\n");
-    cap.client->Start();
     ren.client->Start();
-    HANDLE events[] = {cap.event, ren.event};
     ULONGLONG last_default_check = 0, last_app_check = 0, last_razer_check = 0;
     // Fade in after a switch to openTHX, so audio arriving before the app's
     // volume is known is not heard. Real THX has no fade; within a mode the
@@ -1024,32 +1098,61 @@ int main(int argc, char **argv) {
     float fade = 0.0f;
     std::string prev_mode;
     while (!quit) {
-        if (cap.lost || ren.lost) {
+        if (ren.lost) {
             // Streams on a vanished device never recover; exit so the app
             // starts a fresh engine on whatever devices exist now.
-            fprintf(stderr, "openthx: audio device lost (%s); exiting\n", cap.lost ? "input" : "output");
+            fprintf(stderr, "openthx: audio device lost (output); exiting\n");
             exit_code = 3;
             break;
         }
-        DWORD w = WaitForMultipleObjects(2, events, FALSE, 200);
+        std::vector<HANDLE> events = {ren.event};
+        for (auto &p : pipes) events.push_back(p->event);
+        DWORD w = WaitForMultipleObjects((DWORD)std::min<size_t>(events.size(), MAXIMUM_WAIT_OBJECTS), events.data(), FALSE, 200);
         meter.poll(st);
-        // Follow the app's volume quickly: right after a switch to the cable its
-        // audio arrives at the app's level and must be undone before THX.
-        // The mode is followed as quickly, so a switch to openTHX starts its
-        // fade before the app's audio moves onto the cable.
         if (GetTickCount64() - last_app_check > 50) {
+            last_app_check = GetTickCount64();
             app_volume.update(st);
             update_mode_from_default(en, st);
-            last_app_check = GetTickCount64();
-            // Per-app profiles: when another app starts playing (or an
-            // assignment changes), switch to its profile. A profile picked by
-            // hand stays until then.
-            std::lock_guard<std::mutex> g(st.lock);
-            if (st.app_name != st.auto_app || st.auto_dirty) {
-                st.auto_app = st.app_name;
+            // Follow the apps on the cable: a pipe per app playing, closed when
+            // its session goes away or it has been silent for 10 s.
+            auto list = openthx::list_sessions(sessions);
+            std::map<DWORD, DWORD> parents;
+            for (auto &a : list) {
+                auto it = std::find_if(pipes.begin(), pipes.end(), [&](auto &p) { return p->pid == a.pid; });
+                if (it != pipes.end()) {
+                    (*it)->volume = a.volume;
+                    continue;
+                }
+                // Never capture ourselves: that is openTHX's own output.
+                if (!a.active || a.exe.empty() || a.pid == GetCurrentProcessId() || pipes.size() + 1 >= MAXIMUM_WAIT_OBJECTS) continue;
+                if (failed_pids.count(a.pid) && GetTickCount64() - failed_pids[a.pid] < 10000) continue;
+                if (parents.empty()) parents = openthx::parent_pids();
+                bool covered = false;  // an ancestor's capture already includes it
+                for (DWORD q = parents[a.pid], hops = 0; q && hops < 16 && !covered; q = parents[q], hops++)
+                    covered = std::any_of(pipes.begin(), pipes.end(), [&](auto &p) { return p->pid == q; });
+                if (covered) continue;
+                if (!start_pipe(a)) failed_pids[a.pid] = GetTickCount64();
+                std::lock_guard<std::mutex> g(st.lock);
+                add_known_app(st, a.exe);
+            }
+            pipes.erase(std::remove_if(pipes.begin(), pipes.end(),
+                                       [&](auto &p) {
+                                           bool listed = std::any_of(list.begin(), list.end(), [&](auto &a) { return a.pid == p->pid; });
+                                           bool idle = GetTickCount64() - p->last_data > 10000;
+                                           if (!listed || idle || p->failed)
+                                               fprintf(stderr, "openthx: %s (pid %lu) stopped\n", p->exe.c_str(), (unsigned long)p->pid);
+                                           return !listed || idle || p->failed;
+                                       }),
+                        pipes.end());
+            bool dirty;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                dirty = st.auto_dirty;
                 st.auto_dirty = false;
-                add_known_app(st, st.app_name);
-                if (!st.app_name.empty()) st.pending_profile = "mode:" + effective_mode(st, st.app_name);
+            }
+            if (dirty) {
+                override_profile.clear();  // an app's mode was set: back to per-app modes
+                for (auto &p : pipes) apply_settings(*p);
             }
         }
         if (GetTickCount64() - last_default_check > 500) {  // headphone volume, for the level display
@@ -1067,39 +1170,22 @@ int main(int argc, char **argv) {
             }
             last_default_check = GetTickCount64();
         }
-        if (w == WAIT_OBJECT_0 + 1) {
+        if (w == WAIT_OBJECT_0) {
             if (!feed(ren)) {
                 std::lock_guard<std::mutex> g(st.lock);
                 st.underruns++;
             }
             continue;
         }
-        if (w != WAIT_OBJECT_0) continue;
+        for (auto &p : pipes) p->drain(channels);
 
-        UINT32 n = 0;
-        HRESULT hr;
-        while (SUCCEEDED(hr = cap.capture->GetNextPacketSize(&n)) && n) {
-            BYTE *data = nullptr;
-            DWORD flags = 0;
-            if (FAILED(hr = cap.capture->GetBuffer(&data, &n, &flags, nullptr, nullptr))) break;
-            if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) {
-                std::lock_guard<std::mutex> g(st.lock);
-                st.glitches++;
-            }
-            size_t old = in_fifo.size();
-            in_fifo.resize(old + (size_t)n * cap.channels);
-            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) std::fill(in_fifo.begin() + old, in_fifo.end(), 0.0f);
-            else memcpy(&in_fifo[old], data, (size_t)n * cap.channels * sizeof(float));
-            cap.capture->ReleaseBuffer(n);
-        }
-        if (FAILED(hr)) cap.lost = true;
-
-        std::string mode, change, blob_name;
+        std::string mode, change, blob_name, focus;
         bool blobs = false, import = false;
         openthx::Blob next_stream, next_device, next_comm;
         {
             std::lock_guard<std::mutex> g(st.lock);
             mode = st.mode;
+            focus = st.app_name;
             change.swap(st.pending_profile);
             std::swap(import, st.pending_import);
             if (st.pending_blobs) {
@@ -1116,126 +1202,127 @@ int main(int argc, char **argv) {
             if (import_razer(st)) {
                 for (auto &[a, m] : st.app_modes) add_known_app(st, a);
                 st.auto_dirty = true;
-                st.settings_version++;
                 fprintf(stderr, "openthx: imported Razer THX settings\n");
             }
-        }
-        if (change.rfind("mode:", 0) == 0) {  // an app's mode (see set_app_mode)
-            std::string app;
-            {
-                std::lock_guard<std::mutex> g(st.lock);
-                app = st.app_name;
-            }
-            std::string m = change.substr(5), path;
             device = read_file(profile_path("device"));
             comm = read_file(profile_path("comm"));
-            openthx::Blob s = mode_settings(app, m, device, path);
-            if (!s.empty()) {
-                stream = s;
-                stream_path = path;
-                thx.set_settings(stream, device, comm);
-                std::lock_guard<std::mutex> g(st.lock);
-                st.profile = mode_title(st, app, m);
-                st.settings_version++;
-                st.stream = stream;
-                st.device = device;
-                st.comm = comm;
-                fprintf(stderr, "openthx: %s: %s\n", app.c_str(), st.profile.c_str());
-            }
-            change.clear();
         }
-        if (change == kRazerLive || change == kRazerDevice) {
-            stream_path.clear();
-            std::lock_guard<std::mutex> g(st.lock);
-            st.profile = change;
-            last_razer_check = 0;  // sync on the next check
-            change.clear();
-        }
-        if (!change.empty()) {
-            openthx::Blob s = read_file(profile_path(change));
-            if (!s.empty()) {
-                stream = s;
-                stream_path = profile_path(change);
-                thx.set_settings(stream, device, comm);
-                std::lock_guard<std::mutex> g(st.lock);
-                st.profile = change;
-                st.stream = stream;
-                fprintf(stderr, "openthx: profile %s\n", change.c_str());
-            }
+        if (!change.empty()) {  // a profile picked by hand, for every app
+            override_profile = change.rfind("mode:", 0) == 0 ? "" : change;
+            for (auto &p : pipes) apply_settings(*p);
+            fprintf(stderr, "openthx: profile %s\n", override_profile.empty() ? "(per app)" : override_profile.c_str());
         }
         if (blobs) {
-            stream = next_stream;
-            if (!next_device.empty()) device = next_device;
+            // Edits from the app: the device settings apply to every app; the
+            // stream settings to the app shown and every app sharing its file.
+            if (!next_device.empty()) {
+                device = next_device;
+                write_file(profile_path("device"), device);
+            }
             if (!next_comm.empty()) comm = next_comm;
-            thx.set_settings(stream, device, comm);
-            // openTHX owns its settings: keep the edits.
-            if (!next_device.empty()) write_file(profile_path("device"), device);
-            if (!stream_path.empty() && stream != device) write_file(stream_path, stream);
+            auto it = std::find_if(pipes.begin(), pipes.end(), [&](auto &p) { return p->exe == focus; });
+            std::string path = it != pipes.end() ? (*it)->stream_path : "";
+            if (!path.empty() && next_stream != device) write_file(path, next_stream);
+            for (auto &p : pipes) {
+                if (path.empty() ? p->exe == focus : p->stream_path == path) {
+                    p->thx.set_settings(next_stream, device, comm);
+                    p->settings_key = "edited";
+                } else {
+                    apply_settings(*p);
+                }
+            }
             std::lock_guard<std::mutex> g(st.lock);
-            st.profile = blob_name;
-            st.stream = stream;
+            st.stream = next_stream;
             st.device = device;
             st.comm = comm;
             fprintf(stderr, "openthx: settings updated (%s)\n", blob_name.c_str());
         }
-        // Follow Razer THX: the settings it would use for the app playing now,
-        // re-read so changes made in the THX app apply here too.
-        if (GetTickCount64() - last_razer_check > 500) {
+        // Follow Razer THX's own settings when a live Razer profile is picked.
+        if ((override_profile == kRazerDevice || override_profile == kRazerLive) && GetTickCount64() - last_razer_check > 500) {
             last_razer_check = GetTickCount64();
-            std::string app;
-            bool live;
-            {
-                std::lock_guard<std::mutex> g(st.lock);
-                live = st.profile == kRazerLive || st.profile == kRazerDevice;
-                if (st.profile == kRazerLive) app = st.app_name;
-            }
             openthx::Blob s, d, c;
-            if (live && razer_settings(app, s, d, c) && (s != stream || d != device || c != comm)) {
-                stream = s;
+            if (razer_settings("", s, d, c) && (d != device || c != comm)) {
                 device = d;
                 comm = c;
-                thx.set_settings(stream, device, comm);
+            }
+            for (auto &p : pipes) apply_settings(*p);
+        }
+        // What the UI shows: the settings of the app in focus.
+        {
+            auto it = std::find_if(pipes.begin(), pipes.end(), [&](auto &p) { return p->exe == focus; });
+            if (it != pipes.end()) {
+                openthx::Blob s;
+                std::string path, key;
+                settings_for(focus, s, path, key);
+                std::string title = !override_profile.empty() ? override_profile : mode_title(st, focus, effective_mode(st, focus));
                 std::lock_guard<std::mutex> g(st.lock);
-                st.stream = stream;
-                st.device = device;
-                st.comm = comm;
-                fprintf(stderr, "openthx: Razer THX settings for %s\n", app.empty() ? "(device)" : app.c_str());
+                if (st.profile != title || ((*it)->settings_key != "edited" && st.stream != s)) {
+                    st.profile = title;
+                    st.stream = s;
+                    st.device = device;
+                    st.comm = comm;
+                    st.settings_version++;
+                }
             }
         }
 
-        size_t pos = 0;
+        // Mix one 10 ms block whenever every app that is delivering audio has
+        // one; an app that has fallen 30 ms behind the others counts as silent.
         float in_peak = 0, out_peak = 0;
-        while (in_fifo.size() - pos >= block_in.size()) {
-            memcpy(block_in.data(), &in_fifo[pos], block_in.size() * sizeof(float));
-            pos += block_in.size();
-            float block_peak = 0;
-            for (float v : block_in) block_peak = std::max(block_peak, fabsf(v));
-            in_peak = std::max(in_peak, block_peak);
+        bool produced = false;
+        for (;;) {
+            size_t need = block_in.size(), most = 0;
+            bool waiting = false;
+            for (auto &p : pipes) {
+                most = std::max(most, p->fifo.size());
+                if (p->fifo.size() < need && GetTickCount64() - p->last_data < 60) waiting = true;
+            }
+            if (most < need || (waiting && most < need * 3)) break;
+            produced = true;
             if (mode != prev_mode && mode == "openthx") fade = 0.0f;  // switched to openTHX
             prev_mode = mode;
-            // Front pair as it arrived, for bypass.
-            for (int f = 0; f < kBlock; f++)
-                for (int c = 0; c < 2; c++) raw[f * 2 + c] = block_in[f * cap.channels + std::min(c, cap.channels - 1)];
-
-            // Undo the app's own volume so THX sees full-level audio, as with
-            // real THX, and apply it after THX instead (see AppVolume).
-            float app;
-            {
-                std::lock_guard<std::mutex> g(st.lock);
-                app = st.app_volume;
+            std::fill(mix.begin(), mix.end(), 0.0f);
+            std::fill(raw.begin(), raw.end(), 0.0f);
+            float block_peak = 0;
+            for (auto &p : pipes) {
+                if (p->fifo.size() < need) continue;
+                memcpy(block_in.data(), p->fifo.data(), need * sizeof(float));
+                p->fifo.erase(p->fifo.begin(), p->fifo.begin() + need);
+                for (float v : block_in) block_peak = std::max(block_peak, fabsf(v));
+                // Bypass: the front pair as the app played it.
+                for (int f = 0; f < kBlock; f++)
+                    for (int c = 0; c < 2; c++) raw[f * 2 + c] += block_in[f * channels + std::min(c, channels - 1)];
+                // Windows applies an app's volume after THX: undo it on the
+                // capture (which has it), run THX, apply it again.
+                float app = p->volume;
+                if (app > 1e-6f)
+                    for (float &v : block_in) v /= app;
+                p->thx.process(block_in.data(), block_out.data());
+                if (dump_dir) {  // debugging: each app's THX input and output, block by block
+                    if (!p->dump_in) {
+                        std::string base = std::string(dump_dir) + "\\" + p->exe + "." + std::to_string(p->pid);
+                        p->dump_in = fopen((base + ".in.f32").c_str(), "wb");
+                        p->dump_out = fopen((base + ".out.f32").c_str(), "wb");
+                    }
+                    fwrite(block_in.data(), sizeof(float), block_in.size(), p->dump_in);
+                    fwrite(block_out.data(), sizeof(float), block_out.size(), p->dump_out);
+                    fflush(p->dump_in);
+                    fflush(p->dump_out);
+                }
+                for (int f = 0; f < kBlock; f++) {  // ramped across the block to avoid zipper noise
+                    float g = p->gain + (app - p->gain) * (f + 1) / kBlock;
+                    mix[f * 2] += block_out[f * 2] * g;
+                    mix[f * 2 + 1] += block_out[f * 2 + 1] * g;
+                }
+                p->gain = app;
             }
-            if (app > 1e-3f)
-                for (float &v : block_in) v /= app;
-            // THX keeps running in every mode so switching back is seamless.
-            thx.process(block_in.data(), block_out.data());
+            in_peak = std::max(in_peak, block_peak);
             float next_fade = std::min(1.0f, fade + fade_step);
-            for (int f = 0; f < kBlock; f++) {  // ramped across the block to avoid zipper noise
-                float t = (float)(f + 1) / kBlock;
-                float g = (app_gain + (app - app_gain) * t) * (fade + (next_fade - fade) * t);
-                block_out[f * 2] *= g;
-                block_out[f * 2 + 1] *= g;
+            for (int f = 0; f < kBlock; f++) {
+                float g = fade + (next_fade - fade) * (f + 1) / kBlock;
+                mix[f * 2] *= g;
+                mix[f * 2 + 1] *= g;
             }
-            app_gain = app;
             if (block_peak >= 1e-5f) fade = next_fade;  // hold at the start until audio arrives
 
             // Mirror the cable slider onto the headphones while the cable is the
@@ -1252,7 +1339,7 @@ int main(int argc, char **argv) {
                 std::lock_guard<std::mutex> g(st.lock);
                 st.gain = mute ? 0.0f : level;
             }
-            const std::vector<float> &out = mode == "bypass" ? raw : block_out;
+            const std::vector<float> &out = mode == "bypass" ? raw : mix;
             for (float v : out) out_peak = std::max(out_peak, fabsf(v));
             if (ren.rate == kRate) {
                 ren.fifo.insert(ren.fifo.end(), out.begin(), out.end());
@@ -1267,18 +1354,16 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        in_fifo.erase(in_fifo.begin(), in_fifo.begin() + pos);
         if (ren.fifo.size() > max_queue) ren.fifo.erase(ren.fifo.begin(), ren.fifo.end() - (size_t)kBlock * 2 * 2);
-        if (pos) {
+        if (produced) {
             std::lock_guard<std::mutex> g(st.lock);
             st.in_peak = in_peak;
             st.out_peak = out_peak;
         }
     }
     quit = true;
-    cap.client->Stop();
     ren.client->Stop();
-    thx.stop();
+    pipes.clear();
     server.join();
     console.detach();
     return exit_code;

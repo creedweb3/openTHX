@@ -11,6 +11,11 @@ using Blob = std::vector<uint8_t>;
 
 class ThxApo {
 public:
+    ThxApo() = default;
+    ThxApo(const ThxApo &) = delete;
+    ThxApo &operator=(const ThxApo &) = delete;
+    ~ThxApo();
+
     // Load the user's RZTHXHPAPO.dll and install the in-process stand-ins for
     // RZTHXService, the trace logger and the settings event.
     bool load(const wchar_t *dll_path);

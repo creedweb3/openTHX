@@ -495,6 +495,19 @@ void ThxApo::process(const float *in, float *out) {
     memcpy(out, m.out_buf.data(), m.out_buf.size() * sizeof(float));
 }
 
+ThxApo::~ThxApo() {
+    if (!impl_) return;
+    stop();
+    if (impl_->rt) impl_->rt->Release();
+    if (impl_->cfg) impl_->cfg->Release();
+    if (impl_->apo) impl_->apo->Release();
+    impl_->rt = nullptr;
+    impl_->cfg = nullptr;
+    impl_->apo = nullptr;
+    // impl_ (with the stand-in service) is kept: the APO's worker thread may
+    // still be finishing a call into it.
+}
+
 void ThxApo::stop() {
     if (!impl_ || !impl_->running) return;
     impl_->cfg->UnlockForProcess();
