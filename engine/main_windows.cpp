@@ -268,6 +268,7 @@ struct State {
     std::mutex lock;
     std::string profiles_dir, profile, input_name, output_name, thx_name;
     std::vector<std::string> profiles;
+    std::vector<std::string> outputs;  // devices openTHX can play to (not the cable or THX's own)
     // Derived from Windows' default output: "openthx" or "bypass" when it is the
     // cable, "thx" when it is THX Spatial, "other" for anything else.
     std::string mode = "openthx";
@@ -596,6 +597,33 @@ bool import_razer(State &st) {
     return true;
 }
 
+// Render devices openTHX can play to: everything except the cable and the
+// THX Spatial virtual device.
+std::vector<std::string> list_outputs(IMMDeviceEnumerator *en, const std::string &cable, const std::string &thx) {
+    std::vector<std::string> names;
+    IMMDeviceCollection *all = nullptr;
+    if (FAILED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all))) return names;
+    UINT count = 0;
+    all->GetCount(&count);
+    for (UINT i = 0; i < count; i++) {
+        IMMDevice *dev = nullptr;
+        IPropertyStore *props = nullptr;
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(all->Item(i, &dev)) && SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props)) &&
+            SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
+            std::string n = narrow(pv.pwszVal);
+            if (n.find(cable) == std::string::npos && n.find(thx) == std::string::npos && n.find("VB-Audio") == std::string::npos)
+                names.push_back(n);
+        }
+        PropVariantClear(&pv);
+        if (props) props->Release();
+        if (dev) dev->Release();
+    }
+    all->Release();
+    return names;
+}
+
 void update_mode_from_default(IMMDeviceEnumerator *en, State &st) {
     IMMDevice *dev = nullptr;
     std::wstring id;
@@ -751,7 +779,8 @@ std::string status_json(State &st) {
              "\"hp_peak\":%.4f,\"hp_rms_db\":%.2f,\"hp_volume\":%.4f,\"hp_volume_db\":%.2f,\"app_volume\":%.4f",
              st.in_peak, st.out_peak, st.gain, st.underruns, st.glitches, st.hp_peak, st.hp_rms_db, st.hp_volume, st.hp_volume_db,
              st.app_volume);
-    std::string profiles, apps;
+    std::string profiles, apps, outputs;
+    for (auto &o : st.outputs) outputs += (outputs.empty() ? "\"" : ",\"") + json_escape(o) + "\"";
     for (auto &p : st.profiles) profiles += (profiles.empty() ? "\"" : ",\"") + json_escape(p) + "\"";
     for (auto &a : st.known_apps) {
         auto g = st.games.find(a);
@@ -764,7 +793,8 @@ std::string status_json(State &st) {
     }
     return "{\"type\":\"status\",\"profile\":\"" + json_escape(st.profile) + "\",\"mode\":\"" + st.mode +
            "\",\"thx_available\":" + (st.thx_available ? "true" : "false") + ",\"input\":\"" + json_escape(st.input_name) +
-           "\",\"output\":\"" + json_escape(st.output_name) + "\",\"default_output\":\"" + json_escape(st.default_output) +
+           "\",\"output\":\"" + json_escape(st.output_name) + "\",\"outputs\":[" + outputs +
+           "],\"default_output\":\"" + json_escape(st.default_output) +
            "\",\"app_name\":\"" + json_escape(st.app_name) +
            "\",\"settings_version\":" + std::to_string(st.settings_version) + ",\"apps\":[" + apps +
            "],\"profiles\":[" + profiles + "]," + nums + "}\n";
@@ -869,7 +899,7 @@ void control_server(State &st, int port, std::atomic<bool> &quit) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    std::string in_name = "CABLE Output", out_name = "Px7 S3", vol_name = "CABLE Input", thx_name = "THX Spatial";
+    std::string in_name = "CABLE Output", out_name, vol_name = "CABLE Input", thx_name = "THX Spatial";
     std::string profiles_dir = "profiles", profile = kRazerDevice;
     std::wstring dll = L"C:\\Windows\\System32\\RZTHXHPAPO.dll";
     int port = 47800;
@@ -957,7 +987,30 @@ int main(int argc, char **argv) {
     IMMDeviceEnumerator *en = nullptr;
     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&en);
     IMMDevice *cable_dev = find_device(en, eRender, widen(vol_name), &st.input_name);
-    IMMDevice *out_dev = find_device(en, eRender, widen(out_name), &st.output_name);
+    st.outputs = list_outputs(en, vol_name, thx_name);
+    // The headphones: as asked, else Windows' default output if it is a real
+    // device, else the first real device.
+    IMMDevice *out_dev = out_name.empty() ? nullptr : find_device(en, eRender, widen(out_name), &st.output_name);
+    if (!out_dev && !out_name.empty()) fprintf(stderr, "openthx: output '%s' not found\n", out_name.c_str());
+    if (!out_dev) {
+        IMMDevice *def = nullptr;
+        std::string def_name;
+        if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &def))) {
+            IPropertyStore *props = nullptr;
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(def->OpenPropertyStore(STGM_READ, &props)) && SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) &&
+                pv.vt == VT_LPWSTR)
+                def_name = narrow(pv.pwszVal);
+            PropVariantClear(&pv);
+            if (props) props->Release();
+            def->Release();
+        }
+        std::string pick = std::find(st.outputs.begin(), st.outputs.end(), def_name) != st.outputs.end() ? def_name
+                           : st.outputs.empty()                                                       ? ""
+                                                                                                     : st.outputs.front();
+        if (!pick.empty()) out_dev = find_device(en, eRender, widen(pick), &st.output_name);
+    }
     if (!cable_dev || !out_dev) {
         fprintf(stderr, "openthx: output device '%s' not found\n", !cable_dev ? vol_name.c_str() : out_name.c_str());
         return 1;

@@ -422,9 +422,22 @@ class AudioPage extends StatelessWidget {
         const SizedBox(height: 6),
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: block(shadow: 0),
-          child: Text(st.output.isEmpty ? '—' : st.output, style: const TextStyle(fontSize: 15)),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              value: st.outputs.contains(st.output) ? st.output : null,
+              hint: Text(st.output.isEmpty ? 'Pick your headphones' : st.output),
+              isExpanded: true,
+              style: const TextStyle(fontSize: 15, color: Palette.ink),
+              dropdownColor: Palette.white,
+              items: [for (final o in st.outputs) DropdownMenuItem(value: o, child: Text(o, overflow: TextOverflow.ellipsis))],
+              onChanged: (o) {
+                if (o != null && o != st.output) engine.setOutput(o);
+              },
+            ),
+          ),
         ),
         const SizedBox(height: 18),
         const Text('Modes', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),

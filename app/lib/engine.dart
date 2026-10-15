@@ -26,6 +26,7 @@ class EngineStatus {
     this.appName = '',
     this.apps = const [],
     this.settingsVersion = 0,
+    this.outputs = const [],
   });
 
   factory EngineStatus.fromJson(Map<String, dynamic> j) => EngineStatus(
@@ -56,6 +57,7 @@ class EngineStatus {
             ),
         ],
         settingsVersion: j['settings_version'] as int? ?? 0,
+        outputs: (j['outputs'] as List?)?.cast<String>() ?? const [],
       );
 
   final String profile;
@@ -89,6 +91,9 @@ class EngineStatus {
 
   /// Changes whenever the engine replaces the settings in use.
   final int settingsVersion;
+
+  /// Devices openTHX can play to.
+  final List<String> outputs;
 
   /// Loudness at the ears, relative to full scale at 100 % volume.
   double get atEarsDb => hpRmsDb + hpVolumeDb;
@@ -187,9 +192,10 @@ class EngineClient extends ChangeNotifier {
     }
     final exe = Platform.isWindows ? 'engine\\openthx-engine.exe' : 'engine/openthx-engine';
     try {
-      // TODO(settings): let the user pick the output device in the app.
+      final saved = File('$root${Platform.pathSeparator}profiles${Platform.pathSeparator}output.txt');
+      final out = saved.existsSync() ? saved.readAsStringSync().trim() : '';
       _process = await Process.start(
-          '$root${Platform.pathSeparator}$exe', ['--profiles', 'profiles', '--out', 'Headphones (Px7 S3'],
+          '$root${Platform.pathSeparator}$exe', ['--profiles', 'profiles', if (out.isNotEmpty) ...['--out', out]],
           workingDirectory: root);
       _engineExited = false;
       _process!.stderr.transform(utf8.decoder).listen((t) => debugPrint('[engine] $t'));
@@ -266,7 +272,27 @@ class EngineClient extends ChangeNotifier {
       ]);
       if (result.exitCode != 0) return 'Restart was cancelled or failed (exit code ${result.exitCode}).';
       if (!full) return null; // the engine's streams are unaffected
+      await _restartEngine();
+      return null;
+    } finally {
+      restartingThx = false;
+      notifyListeners();
+    }
+  }
+
+  /// Play to another device: saved for next time, and the engine restarts on it.
+  Future<void> setOutput(String device) async {
+    final root = _findRoot();
+    if (root == null) return;
+    File('$root${Platform.pathSeparator}profiles${Platform.pathSeparator}output.txt').writeAsStringSync(device);
+    await _restartEngine();
+  }
+
+  Future<void> _restartEngine() async {
+    restartingThx = true;
+    try {
       _send({'cmd': 'quit'});
+      await Future<void>.delayed(const Duration(milliseconds: 500));
       _process?.kill();
       _process = null;
       _socket?.destroy();
@@ -275,9 +301,8 @@ class EngineClient extends ChangeNotifier {
       _attempts = 0; // launches a fresh engine
       connection = EngineConnection.starting;
       notifyListeners();
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await Future<void>.delayed(const Duration(seconds: 1));
       await _connect();
-      return null;
     } finally {
       restartingThx = false;
       notifyListeners();
