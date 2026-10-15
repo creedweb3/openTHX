@@ -1,0 +1,330 @@
+# openTHX on Linux (Arch, PipeWire): design and work plan
+
+Status: design, 2026-10-15. Goal: leave Windows for Arch Linux and keep exactly
+the THX sound openTHX produces on Windows today, bit for bit where the input
+is the same.
+
+Inputs: FINDINGS.md, research/FEATURES.md, research/MFX_RESAMPLER.md,
+research/COMM_AND_MIC.md, research/THX_GLOBAL_STATE.md, engine/thx_apo.{h,cpp},
+engine/app_pipes.h, engine/main_windows.cpp, engine/thx_mfx_resampler.h,
+app/lib/engine.dart.
+
+Approach ("Part 1 Option B"): Razer's RZTHXHPAPO.dll runs unchanged inside one
+Wine-hosted Windows process built from the same `thx_apo.cpp`. A native Linux
+engine does the PipeWire side and talks to that process over IPC.
+
+Already done on Windows (2026-10-15): the per-instance `rand()` state fix in
+`thx_apo.cpp` (section 3.5), so instance order and threads no longer change
+THX's output.
+
+---
+
+## 1. Architecture
+
+### 1.1 Processes
+
+    apps (native, Flatpak, Proton/Wine games)
+       | each app = one or more PipeWire Stream/Output/Audio nodes
+       v
+    [stream adapter: format conversion, resampling to 48 kHz, (volume, see 1.4)]
+       |                                   \
+       | link (as today: to default sink)    \ extra links made by openthx-engine
+       v                                      v
+    "openTHX" sink (null sink, 8 ch 7.1,    openthx-engine (native ELF)
+     48 kHz, default sink; discards audio)    - PipeWire: tap ports per app stream,
+                                                output ports to the headphones
+                                              - engine core (shared with Windows):
+                                                app modes, profiles, mixing, volume,
+                                                fade, MFX resampler, control port 47800
+                                              - ThxRemote: one per app stream
+                                                    | pipes (stdin/stdout), framed
+                                                    v
+                                            openthx-thxhost.exe (PE64, under Wine)
+                                              - thx_apo.cpp (unchanged) x N instances
+                                              - RZTHXHPAPO.dll (user's own copy)
+                                                    |
+    headphones (ALSA/USB or bluez sink) <---- engine output ports (stereo F32)
+
+    Flutter app (Linux GTK build) <-- TCP 127.0.0.1:47800, same JSON protocol --> engine
+
+- **openthx-engine** (new, native): everything that talks to PipeWire, plus
+  the platform-neutral engine core taken out of `main_windows.cpp`.
+- **openthx-thxhost.exe** (new `main`, reused DSP host): a console PE built with
+  llvm-mingw exactly like `test_offline.exe`; runs under `wine` in a private
+  prefix, started and owned by the engine, exits when its stdin closes.
+- **Flutter app**: same code, Linux build (`app/linux` runner exists).
+
+### 1.2 Reuse
+
+| Piece | Windows today | Linux |
+|---|---|---|
+| `engine/thx_apo.{h,cpp}` | in the engine process | unchanged source, compiled into `openthx-thxhost.exe` with the same toolchain; runs under Wine |
+| `thx_mfx_resampler.h` | engine | engine (portable); `thx_mfx_table_from_dll` runs in the host and sends the 8192-float table once |
+| Settings, profiles, app modes, games table, `spatial_off_*`, protobuf helpers, `status_json`, control server, block mixer, fade, volume ramp | `main_windows.cpp` | moved to `engine/core/` (portable C++17), used by both mains |
+| WASAPI, process loopback, IPolicyConfig, registry import, VB-Cable | `main_windows.cpp`, `app_pipes.h` | replaced by `engine/linux/pw_backend.cpp` |
+| Control protocol (JSON lines, port 47800) | `control_server` | identical; Windows-only fields empty/false |
+| `test_offline.exe` | Windows | runs unchanged under Wine (bit-exact gate, section 6) |
+
+`AppPipe` holds a `ThxBackend` with the same calls as `ThxApo`; on Linux it is
+`ThxRemote`, which forwards each call to the host.
+
+### 1.3 Per-app streams
+
+On PipeWire every app stream is its own node, so the engine can do **one THX
+instance per app stream node**, closer to real THX than Windows process
+loopback:
+
+1. Create a null sink **openTHX** (`support.null-audio-sink`, 8 ch
+   FL FR FC LFE RL RR SL SR, 48 kHz, `object.linger=false`, low
+   `priority.driver`) and make it the default (`default.configured.audio.sink`
+   in the `default` metadata). If the engine dies, WirePlumber moves apps to
+   the headphones: sound continues unprocessed.
+2. Watch the registry for `Stream/Output/Audio` nodes linked to the sink; add
+   8 input ports per app to the engine's `pw_filter` and link from the app's
+   output ports (an output port may feed several links). Audio arrives
+   unmixed.
+3. Exclude the engine's own nodes, capture streams and monitors. Apps routed
+   straight to the headphones bypass openTHX (listed as "direct").
+4. Channel layout must match the 7.1 cable on Windows: stereo to FL/FR with
+   zeros elsewhere, so ship `stream.properties = { channelmix.upmix = false }`
+   drop-ins for pipewire-pulse, client and client-rt. 7.1 order matches mask
+   0x63F. Verify mono, 5.1-side and 5.1-back mapping against Windows captures
+   (test L3).
+5. THX instances start per stream in the same order and with the same blobs
+   as `ThxApo::start`; the stream's input is buffered (up to 2 s) while its
+   instance starts; close after 10 s of silence.
+
+### 1.4 Full-level input: where PipeWire applies stream volume
+
+Per-stream volume is applied inside the stream's own adapter, before its
+output ports, so a tap sees post-volume audio (the same problem as process
+loopback). Primary plan (spike S5 must confirm): audioconvert keeps
+`channelVolumes` (reported) separate from `softVolumes`/`softMute` (applied).
+The engine reads `channelVolumes`/`mute`, holds `softVolumes = 1.0` and
+`softMute = false` via `pw_node_set_param(SPA_PARAM_Props)` (re-applied on
+every Props change), and applies the volume itself after THX with the same
+per-block ramp, as Windows does for real THX (`fl32(x * v)` after the effect).
+THX then sees exact full-level input at every slider position (on Windows only
+at 100 % and powers of two). Unequal per-channel volumes (balance): let
+PipeWire apply them.
+
+Fallback: capture after the volume and divide by it before THX, as on
+Windows. PipeWire mixes in float and does not limit before the device, so no
+headroom trick is needed.
+
+### 1.5 Mixing and output
+
+The core block mixer is unchanged (480-frame blocks, per-app volume ramp,
+fade after a switch, peaks, speaker test pipe, volume mirroring from the
+openTHX sink to the headphones).
+
+- **Mode A (headphones at 48 kHz):** one graph driven by the headphones; app
+  streams, null sink and engine share one clock. No drift, no FIFO trimming.
+- **Mode B (44.1 kHz only):** the null sink drives a 48 kHz graph; the engine
+  plays a separate 44.1 kHz `pw_stream` (`resample.disable=true`) through THX's
+  MFX resampler with THX's behaviour (no rate adjustment; whole blocks dropped
+  or underrun when the clocks part; research/MFX_RESAMPLER.md section 3).
+
+`default.clock.rate = 48000`; engine node `node.latency = 480/48000`.
+
+### 1.6 Real-time path
+
+The PipeWire quantum may not be 480, so the engine re-blocks:
+
+1. **RT data thread:** append each app's quantum to its input ring, pull a
+   quantum of mixed stereo from the output ring (silence on underrun), signal
+   the worker (`eventfd`). Never waits on Wine.
+2. **Worker thread** (SCHED_FIFO below PipeWire): when every active app has
+   480 frames, send one `PROCESS_BATCH` to the host, wait for the reply,
+   apply volumes, mix, fade, resample (Mode B), push the block.
+3. **Host processing thread** (Wine): runs the batch.
+
+The output ring is primed with one block, so a round trip has 10 ms.
+
+---
+
+## 2. IPC between the engine and the Wine host
+
+### 2.1 Transport
+
+| Option | Verdict |
+|---|---|
+| A. Pipes (host stdin/stdout; `ReadFile`/`WriteFile` in the host) | Phase 1: simplest; host lifetime tied to the engine; about 2 MB/s per app |
+| B. POSIX shm file (`/dev/shm/openthx-<pid>`, mapped in Wine through `Z:\dev\shm\...` + `CreateFileMappingW`) + doorbell | Only if copies show up in profiles |
+| D. Spin-polling sequence counters in shm | Fallback if pipe wake-ups are too slow |
+| E. Winelib/unixlib host (winegcc, as yabridge) | Fallback for eventfd/futex |
+| Raw futex syscalls from PE code | No (breaks under syscall user dispatch) |
+
+Frame: `u32 'OTHX'`, `u16 type`, `u16 instance`, `u32 seq`, `u32 len`, payload.
+
+| Type | Payload | Reply |
+|---|---|---|
+| HELLO | DLL path, verbose | DLL SHA-256, CPU features seen by the DLL, MXCSR, MFX table or "build differs" |
+| CREATE / DESTROY | id | ok |
+| SETTINGS | stream, device, comm blobs | ok |
+| ENABLE | 0/1 | ok |
+| START | channels, frames | ok + ms |
+| PROCESS_BATCH | n x (id, 480 x ch f32) | n x (id, 480 x 2 f32) |
+| LOG | THX trace lines (verbose) | |
+
+`START` runs on a setup thread in the host so batches keep flowing (safe with
+the rand-state fix).
+
+### 2.2 Latency budget (Mode A)
+
+Re-block up to 10 ms (0 if the quantum is 480); THX + IPC round trip target
+p99.9 < 2 ms; one primed output block (10 ms); ALSA 1-2 quanta. Total about
+25-35 ms, against about 30 ms for real THX and 40-60 ms for openTHX on Windows.
+
+### 2.3 Real-time scheduling
+
+The PipeWire data thread is SCHED_FIFO (RTKit); the worker requests RT through
+`pw_thread_utils`. Wine threads are not real-time upstream: the host names its
+thread (`SetThreadDescription(L"othx-rt")`), the engine finds it in
+`/proc/<pid>/task/*/comm` and raises it (RTKit or `sched_setscheduler`).
+Measure wineserver involvement in pipe reads. `WINEDEBUG=-all` in production.
+
+---
+
+## 3. What the THX DLL needs from Wine
+
+### 3.1 Import table (llvm-objdump -p on this machine)
+
+`RZTHXHPAPO.dll`, 7,599,096 bytes, SHA-256 `64eebc3c...`, PE32+, no delay
+imports; exports `DllGetClassObject`, `DllCanUnloadNow`, `DllRegisterServer`,
+`DllUnregisterServer`.
+
+| DLL | Use | Notes |
+|---|---|---|
+| KERNEL32 | static MSVC CRT, threads, events, critical sections, QPC, TLS/FLS, LoadLibraryExW | all in Wine; two events hooked |
+| USER32 | `CharNextW`, `UnregisterClassW` | ATL registration only |
+| ADVAPI32 | registry, `Event*` (TraceLogging) | `RegQueryValueExW` and `EventWriteTransfer` hooked |
+| ole32 | `CoInitializeEx`, `CoCreateInstance`, `CoTaskMem*`, `PropVariantClear`, GUID strings | `CoCreateInstance` hooked |
+| OLEAUT32 | BSTR, type library (registration path) | not used for processing |
+
+The CRT and Intel IPP are statically linked: the DLL is the only file to copy.
+
+### 3.2 Registry
+
+The DLL reads `Software\RAZER\THX Spatial\Settings` (EnableLogging, hooked)
+and `...\Settings\HP` (probably the MFX route device). Missing keys behave
+like a Windows install without logging. Spike S2 traces all keys
+(`WINEDEBUG=+reg`).
+
+### 3.3 COM
+
+`CoCreateInstance(CLSID_RzThxSrvHPStreamAPO)` is answered by the stand-in;
+others pass to Wine. The DLL also holds MMDeviceEnumerator/IAudioClient GUIDs
+(MFX path, not instantiated by openTHX). S2 lists what the SFX actually
+creates (`WINEDEBUG=+ole`).
+
+### 3.4 CPU and floating point
+
+IPP picks its code path with cpuid/xgetbv, which Wine passes through; Linux
+enables AVX state. Same PC, same path; HELLO reports what the DLL sees. Both
+Windows and Wine start threads with MXCSR 0x1F80; the spike logs it.
+
+### 3.5 Threads and state
+
+The APO's parameter thread waits on the private event and calls the stand-in;
+a normal Win32 thread under Wine. THX's reverb permutations come from the
+calling thread's static-CRT `rand()` state; `thx_apo.cpp` now keeps a state
+per instance (research/THX_GLOBAL_STATE.md), so the host may use a separate
+setup thread and parallel processing threads.
+
+### 3.6 Wine setup
+
+Arch `wine` or `wine-staging`, 64-bit, private prefix
+`~/.local/share/openthx/wine` created with
+`WINEDLLOVERRIDES="mscoree,mshtml=" wineboot -i`; `HKCU\Software\Wine\Drivers`
+`Audio=""` and `Graphics="null"`. No winetricks or native overrides. The DLL
+goes to `drive_c/windows/system32/RZTHXHPAPO.dll` (the path `test_offline.exe`
+uses). Run `WINEPREFIX=... WINEDEBUG=-all wine openthx-thxhost.exe`.
+
+### 3.7 Spike tests (milestone 0)
+
+| # | Question | How |
+|---|---|---|
+| S1 | Bit-identical `APOProcess` under Wine? | WSL2 + Wine on this PC: run `test_offline.exe`/`test_multi.exe` with the same inputs and blobs, compare SHA-256 with Windows (also OPENTHX_SECOND, OPENTHX_DSP_OFF, OPENTHX_REALTIME) |
+| S2 | Registry keys, CLSIDs, files touched | `WINEDEBUG=+reg,+ole,+file,+loaddll` |
+| S3 | `APOProcess` and start time per instance | timing in the host vs Windows |
+| S4 | Pipe round-trip latency/jitter through Wine; RT for Wine threads | 15 KiB ping-pong every 10 ms for 10 min |
+| S5 | `softVolumes` held at 1; tap bit-exact; upmix off; mono/5.1 mapping | `pw-cli`/`pw-dump` scripts, `pw-cat` known files |
+| S6 | App names (native, Flatpak, Proton) | `pw-dump` properties, `/proc/<pid>/cmdline` |
+
+S1 decides the approach. If it fails, fall back to measured impulse responses
+(FINDINGS "Replication options"), not more Wine work.
+
+---
+
+## 4. Settings, app identification, Flutter app
+
+- Profiles (`device.pb`, `comm.pb`, `spatial.pb`, `apps/*.pb`, `apps.txt`,
+  `games.txt`, `output.txt`, presets) are platform-neutral: copy `profiles/`.
+  The live Razer profiles read a snapshot written on Windows by a new
+  `openthx-engine --export-razer <dir>` before leaving.
+- App identity per stream node: for Wine/Proton loaders, the basename of the
+  first argument in `/proc/<pid>/cmdline` (the Windows exe), so `games.txt`
+  and imported modes work unchanged; else `application.process.binary`
+  mapped through `profiles/linux_aliases.txt` (`spotify=Spotify.exe`,
+  `firefox=firefox.exe`, `tidal-hifi=TIDAL.exe`, ...). Title:
+  `application.name`. Flatpak may hide the pid: fall back to
+  `application.name` / portal app id.
+- Control protocol on Linux: `mode` openthx/bypass/other (never thx),
+  `thx_available` false, `outputs` = real `Audio/Sink` nodes,
+  `cable_channels` 8, `set_mode` sets the default sink, `import_razer` reads
+  the snapshot.
+- Flutter: Linux texts for engine failures; `startsWithWindows` gets a
+  `systemd --user` branch (`openthx-engine.service`, `After=pipewire.service`,
+  `Restart=on-failure`); Windows-only panels already gated. Install to a
+  user folder (`~/.local/opt/openthx/{engine,profiles,app}`).
+
+## 5. Legal and practical
+
+Nothing of Razer's is in openTHX. `tools/linux_setup.sh` takes the user's own
+`RZTHXHPAPO.dll`, checks its SHA-256 against the analysed build (thx_apo.cpp
+depends on its IAT and offsets) and installs it into the private prefix.
+HRTF and MFX tables, preset blobs and captures are Razer/THX data: personal
+use only, never published. Before wiping Windows, collect the DLL and hash,
+`profiles/`, the Razer snapshot and `reg export` of
+`HKLM\Software\RAZER\THX Spatial`, the Windows reference renders (section 6),
+`captures/`, and the daily profile and app modes.
+
+## 6. Verification plan
+
+Make the Windows references before Windows is gone.
+
+| Level | Test | Pass |
+|---|---|---|
+| L0 | `test_offline.exe`/`test_multi.exe` under Wine vs Windows: ab_matrix signal set, every mode (stereo, spatial, IMM/COM, DSP off, spatial off), first/second/later instances | SHA-256 equal |
+| L1 | Native `test_offline_remote` driving the Wine host | equal to L0 |
+| L2 | Windows `OPENTHX_DUMP` session through the Linux mixer vs Windows engine output | bit-identical (`OPENTHX_NO_FADE=1`) |
+| L3 | PipeWire input parity (`pw-cat` with `application.process.binary`), stereo/mono/5.1/7.1/44.1 kHz | equal to the source; channel map as on Windows |
+| L4 | Live Mode A: `pw-record` of the headphone monitor vs Windows offline render | bit-identical after alignment |
+| L5 | Live Mode B vs Windows MFX path | bit-identical content |
+| L6 | 2 h multi-app endurance | 0 underruns at idle |
+| L7 | Listening check vs Windows recordings | no audible difference |
+
+New tools: `tools/ab_linux.py` (L3/L4), `tools/make_reference.ps1` (L0 renders
+and dumps on Windows).
+
+## 7. Milestones
+
+| # | Milestone | Effort |
+|---|---|---|
+| M0 | Spikes S1-S6 (S1-S3 in WSL2 + Wine on this PC) - go/no-go | 2-3 days |
+| M1 | On Windows: split `main_windows.cpp` into `engine/core/` + Windows backend, `ThxBackend`, `--export-razer`, reference set (rand-state fix done) | 4-5 days |
+| M2 | Wine host and IPC; L0, L1 | 3-4 days |
+| M3 | PipeWire backend, Mode A; L2, L3 | 7-9 days |
+| M4 | Live tuning (RT, latency, xruns); L4, L6 | 3-4 days |
+| M5 | Mode B (44.1 kHz); L5 | 2-3 days |
+| M6 | Flutter on Linux, systemd autostart, snapshot import | 2-3 days |
+| M7 | Setup script and docs; L7 | 2 days |
+
+About 25-33 working days. M0 and M1 should be done while still on Windows.
+
+Main risks: (1) THX under Wine (load, parameter thread, registry/COM calls,
+bit-exactness) - S1/S2; (2) unmixed full-level per-app input from PipeWire
+with Windows' channel layout - S5/S6, with the divide method as fallback;
+(3) real-time behaviour across the Wine boundary - S3/S4, with spin-polling or
+a winelib host as fallback.
