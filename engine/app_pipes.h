@@ -250,6 +250,7 @@ struct AppPipe {
 
     // Move captured frames into fifo.
     void drain(int channels) {
+        if (!capture) return;  // the test sound pipe is fed by the engine
         UINT32 n = 0;
         HRESULT hr;
         while (SUCCEEDED(hr = capture->GetNextPacketSize(&n)) && n) {

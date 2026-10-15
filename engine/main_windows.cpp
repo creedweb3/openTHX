@@ -289,6 +289,8 @@ struct State {
     // Set by the control server, applied by the audio loop.
     std::string pending_profile;
     bool pending_blobs = false, pending_import = false;
+    int pending_test = -2;   // speaker test asked for: channel, -1 all speakers, -3 stop
+    int test_channel = -1;   // speaker playing a test sound now, -1 none
     openthx::Blob next_stream, next_device, next_comm;
     std::string next_name;
     // Per-app sound modes, as in Razer's app list: "stereo", "spatial", or a
@@ -531,6 +533,27 @@ std::map<int, std::string> top_fields(const openthx::Blob &b) {
 std::string sound_key(const openthx::Blob &b) {
     auto f = top_fields(b);
     return f[1] + "|" + f[2] + "|" + f[3] + "|" + f[4] + "|" + f[5];
+}
+
+// Test sound for one speaker: 1.5 s of rotor-like pulsed pink noise (our own
+// signal, in place of Razer's helicopter clips) in that channel only.
+std::vector<float> test_sound(int channel, int channels, uint32_t &seed) {
+    const int n = 72000;  // 1.5 s at 48 kHz
+    std::vector<float> out((size_t)n * channels, 0.0f);
+    float b0 = 0, b1 = 0, b2 = 0;
+    for (int i = 0; i < n; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        float white = (float)((seed >> 8) & 0xFFFF) / 32768.0f - 1.0f;
+        b0 = 0.99765f * b0 + white * 0.0990460f;  // Paul Kellet's economy pink filter
+        b1 = 0.96300f * b1 + white * 0.2965164f;
+        b2 = 0.57000f * b2 + white * 1.0526913f;
+        float pink = (b0 + b1 + b2 + white * 0.1848f) * 0.11f;
+        float t = (float)i / 48000.0f;
+        float chop = 0.5f + 0.5f * sinf(2.0f * 3.14159265f * 11.0f * t);
+        float env = std::min(1.0f, std::min(t, 1.5f - t) / 0.05f);  // 50 ms fades
+        out[(size_t)i * channels + channel] = pink * chop * chop * env * 0.5f;
+    }
+    return out;
 }
 
 void put_varint(std::string &out, uint64_t v) {
@@ -849,7 +872,7 @@ std::string status_json(State &st) {
            "\",\"output\":\"" + json_escape(st.output_name) + "\",\"outputs\":[" + outputs +
            "],\"default_output\":\"" + json_escape(st.default_output) +
            "\",\"app_name\":\"" + json_escape(st.app_name) +
-           "\",\"settings_version\":" + std::to_string(st.settings_version) + ",\"apps\":[" + apps +
+           "\",\"settings_version\":" + std::to_string(st.settings_version) + ",\"test_channel\":" + std::to_string(st.test_channel) + ",\"apps\":[" + apps +
            "],\"profiles\":[" + profiles + "]," + nums + "}\n";
 }
 
@@ -861,6 +884,8 @@ std::string status_json(State &st) {
 //   {"cmd":"set_settings","stream":b64,"device":b64[,"comm":b64][,"name":..]}  edited settings
 //   {"cmd":"set_app_mode","app":"RDR2.exe","mode":"stereo"|"spatial"|"IMM"|"COM"}
 //   {"cmd":"import_razer"}  copy Razer THX's settings and app modes into openTHX
+//   {"cmd":"test"[,"channel":n]}  test sound on speaker n, or all speakers in Razer's order
+//   {"cmd":"test_stop"}
 void control_server(State &st, int port, std::atomic<bool> &quit) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // for set_default_output
     WSADATA wsa;
@@ -939,6 +964,11 @@ void control_server(State &st, int port, std::atomic<bool> &quit) {
                         st.auto_dirty = true;
                     } else if (cmd == "import_razer") {
                         st.pending_import = true;
+                    } else if (cmd == "test") {
+                        std::string ch = json_get(msg, "channel");
+                        st.pending_test = ch.empty() ? -1 : atoi(ch.c_str());
+                    } else if (cmd == "test_stop") {
+                        st.pending_test = -3;
                     } else if (cmd == "quit") quit = true;
                 }
                 if (!reply.empty() && send(c, reply.data(), (int)reply.size(), 0) <= 0) break;
@@ -1198,6 +1228,30 @@ int main(int argc, char **argv) {
         return true;
     };
     std::map<DWORD, ULONGLONG> failed_pids;  // do not retry a failing app every 50 ms
+    // Speaker test: a pipe without capture, fed in real time with test sounds
+    // and processed like an app in THX Spatial Audio mode (Razer plays its
+    // test clips through a spatial stream too).
+    openthx::AppPipe *test_pipe = nullptr;
+    std::vector<int> test_queue;   // channels still to play
+    std::vector<float> test_signal;
+    size_t test_pos = 0;
+    ULONGLONG test_start = 0;
+    uint32_t test_seed = 12345;
+    auto start_test_pipe = [&]() -> bool {
+        if (test_pipe) return true;
+        auto p = std::make_unique<openthx::AppPipe>();
+        p->exe = "openTHX test";
+        std::string path;
+        openthx::Blob s = mode_settings("", "spatial", device, path);
+        p->settings_key = "test";
+        if (!p->thx.load(dll.c_str())) return false;
+        p->thx.set_settings(s, device, comm);
+        if (!p->thx.start(channels, kBlock)) return false;
+        p->last_data = GetTickCount64();
+        test_pipe = p.get();
+        pipes.push_back(std::move(p));
+        return true;
+    };
     const char *dump_dir = getenv("OPENTHX_DUMP");
 
     std::vector<float> block_in((size_t)kBlock * channels), block_out((size_t)kBlock * 2), mix((size_t)kBlock * 2);
@@ -1264,6 +1318,11 @@ int main(int argc, char **argv) {
             }
             pipes.erase(std::remove_if(pipes.begin(), pipes.end(),
                                        [&](auto &p) {
+                                           if (p.get() == test_pipe) {
+                                               bool done = test_queue.empty() && p->fifo.empty();
+                                               if (done) test_pipe = nullptr;
+                                               return done;
+                                           }
                                            bool listed = std::any_of(list.begin(), list.end(), [&](auto &a) { return a.pid == p->pid; });
                                            bool idle = GetTickCount64() - p->last_data > 10000;
                                            if (!listed || idle || p->failed)
@@ -1302,7 +1361,14 @@ int main(int argc, char **argv) {
                 std::lock_guard<std::mutex> g(st.lock);
                 st.underruns++;
             }
-            continue;
+            // Only the test sound runs on the output's clock; apps wake the
+            // loop with their own capture events.
+            bool test_busy;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                test_busy = test_pipe || st.pending_test != -2;
+            }
+            if (!test_busy) continue;
         }
         for (auto &p : pipes) p->drain(channels);
 
@@ -1392,6 +1458,51 @@ int main(int argc, char **argv) {
                     st.device = device;
                     st.comm = comm;
                     st.settings_version++;
+                }
+            }
+        }
+
+        // Speaker test: queue the speakers asked for and feed their sounds in
+        // real time.
+        {
+            int ask;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                ask = st.pending_test;
+                st.pending_test = -2;
+            }
+            if (ask == -3) {
+                test_queue.clear();
+                test_signal.clear();
+                if (test_pipe) test_pipe->fifo.clear();
+            } else if (ask >= -1 && ask < channels && channels >= 2) {
+                // Razer's order: centre, front right, front left, rear right,
+                // rear left, side right, side left (no subwoofer).
+                test_queue = ask == -1 ? std::vector<int>{2, 1, 0, 7, 6, 5, 4} : std::vector<int>{ask};
+                test_queue.erase(std::remove_if(test_queue.begin(), test_queue.end(), [&](int c) { return c >= channels; }),
+                                 test_queue.end());
+                test_signal.clear();
+                if (test_pipe) test_pipe->fifo.clear();
+                if (!start_test_pipe()) test_queue.clear();
+            }
+            if (test_pipe) {
+                if (test_pos >= test_signal.size() && !test_queue.empty()) {
+                    test_signal = test_sound(test_queue.front(), channels, test_seed);
+                    test_pos = 0;
+                    test_start = GetTickCount64();
+                    std::lock_guard<std::mutex> g(st.lock);
+                    st.test_channel = test_queue.front();
+                    test_queue.erase(test_queue.begin());
+                }
+                size_t due = std::min(test_signal.size(), (size_t)((GetTickCount64() - test_start + 30) * 48) * channels);
+                if (due > test_pos) {
+                    test_pipe->fifo.insert(test_pipe->fifo.end(), test_signal.begin() + test_pos, test_signal.begin() + due);
+                    test_pos = due;
+                    test_pipe->last_data = GetTickCount64();
+                }
+                if (test_pos >= test_signal.size() && test_queue.empty() && test_pipe->fifo.empty()) {
+                    std::lock_guard<std::mutex> g(st.lock);
+                    st.test_channel = -1;
                 }
             }
         }
