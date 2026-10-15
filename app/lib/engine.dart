@@ -24,6 +24,8 @@ class EngineStatus {
     this.hpVolumeDb = 0,
     this.appVolume = 1,
     this.appName = '',
+    this.apps = const [],
+    this.defaultProfile = '',
   });
 
   factory EngineStatus.fromJson(Map<String, dynamic> j) => EngineStatus(
@@ -44,6 +46,11 @@ class EngineStatus {
         hpVolumeDb: (j['hp_volume_db'] as num?)?.toDouble() ?? 0,
         appVolume: (j['app_volume'] as num?)?.toDouble() ?? 1,
         appName: j['app_name'] as String? ?? '',
+        apps: [
+          for (final a in (j['apps'] as List? ?? const []))
+            (name: (a as Map<String, dynamic>)['name'] as String, profile: a['profile'] as String? ?? ''),
+        ],
+        defaultProfile: j['default_profile'] as String? ?? '',
       );
 
   final String profile;
@@ -71,6 +78,11 @@ class EngineStatus {
   /// the engine applies after THX, as Windows does with real THX.
   final double appVolume;
   final String appName;
+
+  /// Apps with per-app profiles (Razer's list plus apps seen playing); an
+  /// empty profile means the default profile.
+  final List<({String name, String profile})> apps;
+  final String defaultProfile;
 
   /// Loudness at the ears, relative to full scale at 100 % volume.
   double get atEarsDb => hpRmsDb + hpVolumeDb;
@@ -198,6 +210,11 @@ class EngineClient extends ChangeNotifier {
       _send({'cmd': 'set_settings', 'stream': base64Encode(stream), 'device': base64Encode(device)});
 
   void setProfile(String name) => _send({'cmd': 'set_profile', 'name': name});
+
+  /// Profile used while [app] plays; '' falls back to the default profile.
+  void setAppProfile(String app, String profile) => _send({'cmd': 'set_app_profile', 'app': app, 'profile': profile});
+
+  void setDefaultProfile(String profile) => _send({'cmd': 'set_default_profile', 'profile': profile});
 
   bool restartingThx = false;
 

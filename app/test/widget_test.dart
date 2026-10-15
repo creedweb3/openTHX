@@ -1,11 +1,26 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:openthx/engine.dart';
 import 'package:openthx/main.dart';
 import 'package:openthx/pb.dart';
 import 'package:openthx/settings.dart';
 
 void main() {
+  test('status carries per-app profiles', () {
+    final st = EngineStatus.fromJson({
+      'default_profile': 'Razer THX device live',
+      'apps': [
+        {'name': 'TIDALPlayer.exe', 'profile': ''},
+        {'name': 'RDR2.exe', 'profile': 'RedDeadRedemption_IMM'},
+      ],
+    });
+    expect(st.defaultProfile, 'Razer THX device live');
+    expect(st.apps.map((a) => a.name), ['TIDALPlayer.exe', 'RDR2.exe']);
+    expect(st.apps[1].profile, 'RedDeadRedemption_IMM');
+    expect(AppsPage.label('RedDeadRedemption_IMM'), 'Red Dead Redemption 2 · Environmental');
+  });
+
   test('profile file names become display names', () {
     final valorant = ProfileName.parse('Valorant_COM');
     expect(valorant.title, 'Valorant');

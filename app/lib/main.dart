@@ -207,7 +207,7 @@ class SettingsEditor extends ChangeNotifier {
 
 // ---- Shell ---------------------------------------------------------------------------
 
-enum Section { audio, eq, calibration, games }
+enum Section { audio, apps, eq, calibration, games }
 
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -253,6 +253,7 @@ class _ShellState extends State<Shell> {
                     padding: const EdgeInsets.fromLTRB(20, 24, 26, 32),
                     child: switch (section) {
                       Section.audio => AudioPage(engine: engine, onChangeProfile: () => setState(() => section = Section.games)),
+                      Section.apps => AppsPage(engine: engine),
                       Section.eq => EqPage(editor: editor),
                       Section.calibration => CalibrationPage(editor: editor),
                       Section.games => GamesPage(engine: engine),
@@ -330,6 +331,7 @@ class Tabs extends StatelessWidget {
 
   static const labels = {
     Section.audio: 'AUDIO',
+    Section.apps: 'APPS',
     Section.eq: 'EQ',
     Section.calibration: 'CALIBRATION',
     Section.games: 'GAME PROFILES',
@@ -1074,6 +1076,96 @@ class _GamesPageState extends State<GamesPage> {
             ]),
           ),
         if (rows.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No games match.')),
+      ]),
+    );
+  }
+}
+
+// ---- Per-app profiles ---------------------------------------------------------------
+
+/// Razer-style app list: each app gets its own profile, used while it plays.
+class AppsPage extends StatelessWidget {
+  const AppsPage({super.key, required this.engine});
+
+  final EngineClient engine;
+
+  static String label(String file) {
+    final n = ProfileName.parse(file);
+    return n.mode == null ? n.title : '${n.title} · ${n.mode}';
+  }
+
+  Widget picker({required String value, required List<String> profiles, String? defaultLabel, required ValueChanged<String> onChanged}) {
+    final items = [
+      if (defaultLabel != null) DropdownMenuItem(value: '', child: Text(defaultLabel, overflow: TextOverflow.ellipsis)),
+      for (final p in profiles) DropdownMenuItem(value: p, child: Text(label(p), overflow: TextOverflow.ellipsis)),
+    ];
+    final known = value.isEmpty ? defaultLabel != null : profiles.contains(value);
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: block(shadow: 0),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: known ? value : null,
+          hint: Text(value.isEmpty ? '' : label(value)),
+          isExpanded: true,
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Palette.ink),
+          dropdownColor: Palette.white,
+          items: items,
+          onChanged: (v) => onChanged(v ?? ''),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = engine.status;
+    final defaultTitle = st.defaultProfile.isEmpty ? '' : label(st.defaultProfile);
+    return Container(
+      decoration: block(),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: const BoxDecoration(color: Palette.cream, border: Border(bottom: _border)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const CardTitle('Per-app profiles'),
+            const SizedBox(height: 6),
+            const Text('openTHX switches to an app\'s profile when that app starts playing. Apps set to Default use the profile below.'),
+            const SizedBox(height: 14),
+            Row(children: [
+              const SizedBox(width: 180, child: Text('DEFAULT', style: TextStyle(fontWeight: FontWeight.w900))),
+              Expanded(child: picker(value: st.defaultProfile, profiles: st.profiles, onChanged: engine.setDefaultProfile)),
+            ]),
+          ]),
+        ),
+        for (final a in st.apps)
+          Container(
+            color: a.name == st.appName ? Palette.mint : null,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            decoration: const BoxDecoration(border: Border(top: BorderSide(color: Palette.ink, width: 2))),
+            child: Row(children: [
+              SizedBox(
+                width: 180,
+                child: Row(children: [
+                  Flexible(
+                    child: Text(a.name.replaceAll(RegExp(r'\.exe$', caseSensitive: false), ''),
+                        overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  ),
+                  if (a.name == st.appName) ...[const SizedBox(width: 8), const ModeTag('Playing', dim: true)],
+                ]),
+              ),
+              Expanded(
+                child: picker(
+                  value: a.profile,
+                  profiles: st.profiles,
+                  defaultLabel: 'Default ($defaultTitle)',
+                  onChanged: (p) => engine.setAppProfile(a.name, p),
+                ),
+              ),
+            ]),
+          ),
+        if (st.apps.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No apps yet. Play something through openTHX.')),
       ]),
     );
   }

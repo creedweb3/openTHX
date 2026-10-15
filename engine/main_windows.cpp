@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -287,7 +288,47 @@ struct State {
     bool pending_blobs = false;
     openthx::Blob next_stream, next_device, next_comm;
     std::string next_name;
+    // Per-app profiles, as in Razer's app list: the profile used while an app
+    // plays, else default_profile. Saved in <profiles>/apps.txt.
+    std::map<std::string, std::string> app_profiles;
+    std::string default_profile;
+    std::vector<std::string> known_apps;  // Razer's app list plus apps seen on the cable
+    std::string auto_app;                 // app whose profile was last applied
+    bool auto_dirty = true;               // re-apply after an assignment changes
 };
+
+// apps.txt: one "app.exe=profile" per line; "*=profile" is the default.
+void load_app_profiles(State &st) {
+    FILE *f = fopen((st.profiles_dir + "\\apps.txt").c_str(), "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        std::string l = line;
+        while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+        size_t eq = l.find('=');
+        if (eq == std::string::npos) continue;
+        std::string app = l.substr(0, eq), profile = l.substr(eq + 1);
+        if (app == "*") st.default_profile = profile;
+        else st.app_profiles[app] = profile;
+    }
+    fclose(f);
+}
+
+void save_app_profiles(const State &st) {
+    FILE *f = fopen((st.profiles_dir + "\\apps.txt").c_str(), "w");
+    if (!f) return;
+    if (!st.default_profile.empty()) fprintf(f, "*=%s\n", st.default_profile.c_str());
+    for (auto &[app, profile] : st.app_profiles) fprintf(f, "%s=%s\n", app.c_str(), profile.c_str());
+    fclose(f);
+}
+
+void add_known_app(State &st, const std::string &app) {
+    if (!app.empty() && std::find(st.known_apps.begin(), st.known_apps.end(), app) == st.known_apps.end()) {
+        st.known_apps.push_back(app);
+        std::sort(st.known_apps.begin(), st.known_apps.end(),
+                  [](const std::string &a, const std::string &b) { return _stricmp(a.c_str(), b.c_str()) < 0; });
+    }
+}
 
 // ---- Windows' default output device ----------------------------------------------
 // IPolicyConfig is undocumented but stable since Windows 7; it is what the
@@ -396,6 +437,22 @@ openthx::Blob read_razer_blob(const std::wstring &sub, const std::wstring &value
         return {};
     b.resize(valid_prefix(b));
     return b;
+}
+
+// Apps Razer THX keeps per-app settings for (its app list).
+std::vector<std::string> list_razer_apps() {
+    std::vector<std::string> apps;
+    HKEY k;
+    std::wstring key = std::wstring(kRazerKey) + L"\\Apps";
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return apps;
+    wchar_t name[260];
+    for (DWORD i = 0;; i++) {
+        DWORD n = 260;
+        if (RegEnumValueW(k, i, name, &n, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        apps.push_back(narrow(name));
+    }
+    RegCloseKey(k);
+    return apps;
 }
 
 void update_mode_from_default(IMMDeviceEnumerator *en, State &st) {
@@ -553,13 +610,19 @@ std::string status_json(State &st) {
              "\"hp_peak\":%.4f,\"hp_rms_db\":%.2f,\"hp_volume\":%.4f,\"hp_volume_db\":%.2f,\"app_volume\":%.4f",
              st.in_peak, st.out_peak, st.gain, st.underruns, st.glitches, st.hp_peak, st.hp_rms_db, st.hp_volume, st.hp_volume_db,
              st.app_volume);
-    std::string profiles;
+    std::string profiles, apps;
     for (auto &p : st.profiles) profiles += (profiles.empty() ? "\"" : ",\"") + json_escape(p) + "\"";
+    for (auto &a : st.known_apps) {
+        auto it = st.app_profiles.find(a);
+        apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"profile\":\"" +
+                json_escape(it == st.app_profiles.end() ? "" : it->second) + "\"}";
+    }
     return "{\"type\":\"status\",\"profile\":\"" + json_escape(st.profile) + "\",\"mode\":\"" + st.mode +
            "\",\"thx_available\":" + (st.thx_available ? "true" : "false") + ",\"input\":\"" + json_escape(st.input_name) +
            "\",\"output\":\"" + json_escape(st.output_name) + "\",\"default_output\":\"" + json_escape(st.default_output) +
            "\",\"app_name\":\"" + json_escape(st.app_name) +
-           "\",\"profiles\":[" + profiles + "]," + nums + "}\n";
+           "\",\"default_profile\":\"" + json_escape(st.default_profile) + "\",\"apps\":[" + apps +
+           "],\"profiles\":[" + profiles + "]," + nums + "}\n";
 }
 
 // One client at a time; status is pushed every 200 ms. Commands (one JSON
@@ -568,6 +631,8 @@ std::string status_json(State &st) {
 //   {"cmd":"set_mode","mode":"openthx"|"thx"|"bypass"}
 //   {"cmd":"get_settings"}  -> {"type":"settings","profile":..,"stream":b64,"device":b64}
 //   {"cmd":"set_settings","stream":b64,"device":b64[,"name":..]}  edited settings
+//   {"cmd":"set_app_profile","app":"TIDALPlayer.exe","profile":..}  "" = default
+//   {"cmd":"set_default_profile","profile":..}
 void control_server(State &st, int port, std::atomic<bool> &quit) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // for set_default_output
     WSADATA wsa;
@@ -635,6 +700,17 @@ void control_server(State &st, int port, std::atomic<bool> &quit) {
                         std::string name = json_get(msg, "name");
                         st.next_name = name.empty() ? st.profile : name;
                         st.pending_blobs = !st.next_stream.empty();
+                    } else if (cmd == "set_app_profile") {
+                        std::string app = json_get(msg, "app"), profile = json_get(msg, "profile");
+                        if (profile.empty()) st.app_profiles.erase(app);
+                        else st.app_profiles[app] = profile;
+                        add_known_app(st, app);
+                        save_app_profiles(st);
+                        st.auto_dirty = true;
+                    } else if (cmd == "set_default_profile") {
+                        st.default_profile = json_get(msg, "profile");
+                        save_app_profiles(st);
+                        st.auto_dirty = true;
                     } else if (cmd == "quit") quit = true;
                 }
                 if (!reply.empty() && send(c, reply.data(), (int)reply.size(), 0) <= 0) break;
@@ -652,7 +728,7 @@ int main(int argc, char **argv) {
     std::string profiles_dir = "profiles", profile = kRazerDevice;
     std::wstring dll = L"C:\\Windows\\System32\\RZTHXHPAPO.dll";
     int port = 47800;
-    bool verbose = false;
+    bool verbose = false, profile_given = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
@@ -661,7 +737,7 @@ int main(int argc, char **argv) {
         else if (a == "--volume") vol_name = next();
         else if (a == "--thx") thx_name = next();
         else if (a == "--profiles") profiles_dir = next();
-        else if (a == "--profile") profile = next();
+        else if (a == "--profile") profile = next(), profile_given = true;
         else if (a == "--port") port = atoi(next().c_str());
         else if (a == "--dll") dll = widen(next());
         else if (a == "--verbose") verbose = true;
@@ -675,6 +751,11 @@ int main(int argc, char **argv) {
     st.profiles_dir = profiles_dir;
     st.profiles = list_profiles(profiles_dir);
     st.profiles.insert(st.profiles.begin(), {kRazerDevice, kRazerLive});
+    load_app_profiles(st);
+    if (st.default_profile.empty()) st.default_profile = kRazerDevice;
+    if (!profile_given) profile = st.default_profile;
+    for (auto &a : list_razer_apps()) add_known_app(st, a);
+    for (auto &[a, p] : st.app_profiles) add_known_app(st, a);
     st.profile = profile;
     auto profile_path = [&](const std::string &name) { return profiles_dir + "\\" + name + ".pb"; };
     openthx::Blob stream = read_file(profile_path(profile)), device = read_file(profile_path("device")),
@@ -796,6 +877,18 @@ int main(int argc, char **argv) {
             app_volume.update(st);
             update_mode_from_default(en, st);
             last_app_check = GetTickCount64();
+            // Per-app profiles: when another app starts playing (or an
+            // assignment changes), switch to its profile. A profile picked by
+            // hand stays until then.
+            std::lock_guard<std::mutex> g(st.lock);
+            if (st.app_name != st.auto_app || st.auto_dirty) {
+                st.auto_app = st.app_name;
+                st.auto_dirty = false;
+                add_known_app(st, st.app_name);
+                auto it = st.app_profiles.find(st.app_name);
+                const std::string &want = it != st.app_profiles.end() ? it->second : st.default_profile;
+                if (want != st.profile) st.pending_profile = want;
+            }
         }
         if (GetTickCount64() - last_default_check > 500) {  // headphone volume, for the level display
             float scalar = 0, db = 0;
