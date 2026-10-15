@@ -10,6 +10,7 @@ Usage: ab_real.py --app Game71.exe --mode stereo [--volume 1.0] [--file captures
 """
 import argparse
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -23,11 +24,13 @@ from pycaw.pycaw import AudioUtilities
 from ab_floor import windowed_null
 
 ROOT = A.ROOT
+# Recording rate: the headphones' own rate avoids a conversion (AB_RATE=44100 for 44.1 kHz devices).
+RATE = int(os.environ.get("AB_RATE", "48000"))
 
 
 def play_and_record(player, file, channels, volume, seconds):
-    mic = sc.get_microphone("Px7 S3", include_loopback=True)
-    with mic.recorder(samplerate=48000, channels=2) as r:
+    mic = sc.get_microphone(os.environ.get("AB_DEV", "Headphones (Px7 S3)"), include_loopback=True)
+    with mic.recorder(samplerate=RATE, channels=2) as r:
         r.record(numframes=4800)
         p = subprocess.Popen([str(player), file, str(channels), "48000"], stdout=subprocess.DEVNULL)
         for _ in range(400):
@@ -36,7 +39,7 @@ def play_and_record(player, file, channels, volume, seconds):
                 ss[0].SimpleAudioVolume.SetMasterVolume(volume, None)
                 break
             time.sleep(0.002)
-        x = r.record(numframes=int(seconds * 48000)).astype(np.float64)
+        x = r.record(numframes=int(seconds * RATE)).astype(np.float64)
     p.wait()
     return x
 
