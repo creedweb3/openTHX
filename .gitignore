@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+
+# Build outputs
+*.exe
+*.obj
+*.o
+
+# Measurements and test audio
+captures/
+*.f32
+*.wav
+*.log
+*.err
+host/as_*/
+
+# Razer/THX material: settings blobs, presets, web app code, traces and the
+# extracted schema stay local (personal use only, never redistribute).
+*.pb
+*.etl
+profiles/
+research/presets/
+research/sophie_app/
+research/traces/
+research/thx_game_profiles.json
+research/hp_22AD.proto

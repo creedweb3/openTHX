@@ -1,0 +1,251 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+/// Snapshot of the engine's state, as pushed on its control port.
+class EngineStatus {
+  const EngineStatus({
+    this.profile = '',
+    this.mode = 'openthx',
+    this.thxAvailable = false,
+    this.input = '',
+    this.output = '',
+    this.defaultOutput = '',
+    this.profiles = const [],
+    this.inPeak = 0,
+    this.outPeak = 0,
+    this.gain = 0,
+    this.underruns = 0,
+    this.hpPeak = 0,
+    this.hpRmsDb = -120,
+    this.hpVolume = 0,
+    this.hpVolumeDb = 0,
+    this.appVolume = 1,
+    this.appName = '',
+  });
+
+  factory EngineStatus.fromJson(Map<String, dynamic> j) => EngineStatus(
+        profile: j['profile'] as String? ?? '',
+        mode: j['mode'] as String? ?? 'openthx',
+        thxAvailable: j['thx_available'] as bool? ?? false,
+        input: j['input'] as String? ?? '',
+        output: j['output'] as String? ?? '',
+        defaultOutput: j['default_output'] as String? ?? '',
+        profiles: (j['profiles'] as List?)?.cast<String>() ?? const [],
+        inPeak: (j['in_peak'] as num?)?.toDouble() ?? 0,
+        outPeak: (j['out_peak'] as num?)?.toDouble() ?? 0,
+        gain: (j['gain'] as num?)?.toDouble() ?? 0,
+        underruns: j['underruns'] as int? ?? 0,
+        hpPeak: (j['hp_peak'] as num?)?.toDouble() ?? 0,
+        hpRmsDb: (j['hp_rms_db'] as num?)?.toDouble() ?? -120,
+        hpVolume: (j['hp_volume'] as num?)?.toDouble() ?? 0,
+        hpVolumeDb: (j['hp_volume_db'] as num?)?.toDouble() ?? 0,
+        appVolume: (j['app_volume'] as num?)?.toDouble() ?? 1,
+        appName: j['app_name'] as String? ?? '',
+      );
+
+  final String profile;
+  final String mode;
+  final bool thxAvailable;
+  final String input;
+  final String output;
+
+  /// Windows' current default playback device.
+  final String defaultOutput;
+  final List<String> profiles;
+  final double inPeak;
+  final double outPeak;
+  final double gain;
+  final int underruns;
+
+  /// What reaches the headphones in any mode (openTHX or real THX): peak,
+  /// 3-second loudness in dBFS, and the headphones' own volume.
+  final double hpPeak;
+  final double hpRmsDb;
+  final double hpVolume;
+  final double hpVolumeDb;
+
+  /// Volume of the app playing into the cable (e.g. TIDAL's own slider), which
+  /// the engine applies after THX, as Windows does with real THX.
+  final double appVolume;
+  final String appName;
+
+  /// Loudness at the ears, relative to full scale at 100 % volume.
+  double get atEarsDb => hpRmsDb + hpVolumeDb;
+}
+
+enum EngineConnection { starting, connected, failed }
+
+/// Talks to openthx-engine over line-delimited JSON on 127.0.0.1:47800 and
+/// starts the engine if it is not already running.
+class EngineClient extends ChangeNotifier {
+  static const port = 47800;
+
+  EngineStatus status = const EngineStatus();
+  EngineConnection connection = EngineConnection.starting;
+  String? error;
+
+  Socket? _socket;
+  Process? _process;
+  bool _engineExited = false;
+  Timer? _retry;
+  int _attempts = 0;
+
+  Future<void> start() => _connect();
+
+  Future<void> _connect() async {
+    try {
+      final s = await Socket.connect(InternetAddress.loopbackIPv4, port, timeout: const Duration(milliseconds: 500));
+      _socket = s;
+      connection = EngineConnection.connected;
+      error = null;
+      notifyListeners();
+      s.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(
+        (line) {
+          final msg = jsonDecode(line) as Map<String, dynamic>;
+          switch (msg['type']) {
+            case 'status':
+              final previous = status.profile;
+              status = EngineStatus.fromJson(msg);
+              if (status.profile != previous) settingsVersion++;
+              notifyListeners();
+            case 'settings':
+              _settings?.complete(msg);
+              _settings = null;
+          }
+        },
+        onDone: _lost,
+        onError: (_) => _lost(),
+      );
+    } on SocketException {
+      if (_attempts == 0 || _engineExited) await _launch();
+      _attempts++;
+      if (_attempts > 40) {
+        connection = EngineConnection.failed;
+        error ??= 'The engine did not start. Check that VB-Cable and your headphones are connected.';
+        notifyListeners();
+        return;
+      }
+      _retry = Timer(const Duration(milliseconds: 250), _connect);
+    }
+  }
+
+  void _lost() {
+    if (restartingThx) return; // restartThx() reconnects itself
+    _socket = null;
+    connection = EngineConnection.starting;
+    // The engine exits when its audio devices go away (sleep, Bluetooth
+    // reconnect, audio restart); start a fresh one. If it is still running,
+    // just reconnect without launching a second engine.
+    _attempts = _engineExited ? 0 : 1;
+    notifyListeners();
+    _retry = Timer(const Duration(seconds: 1), _connect);
+  }
+
+  /// The engine lives in `root/engine` with profiles in `root/profiles`, where
+  /// root is found by walking up from this executable (or OPENTHX_ROOT).
+  Future<void> _launch() async {
+    final root = _findRoot();
+    if (root == null) {
+      error = 'Could not find the openTHX engine next to the app.';
+      return;
+    }
+    final exe = Platform.isWindows ? 'engine\\openthx-engine.exe' : 'engine/openthx-engine';
+    try {
+      // TODO(settings): let the user pick the output device in the app.
+      _process = await Process.start(
+          '$root${Platform.pathSeparator}$exe', ['--profiles', 'profiles', '--out', 'Headphones (Px7 S3'],
+          workingDirectory: root);
+      _engineExited = false;
+      _process!.stderr.transform(utf8.decoder).listen((t) => debugPrint('[engine] $t'));
+      _process!.exitCode.then((_) => _engineExited = true);
+    } on ProcessException catch (e) {
+      error = 'Could not start the engine: ${e.message}';
+    }
+  }
+
+  static String? _findRoot() {
+    final env = Platform.environment['OPENTHX_ROOT'];
+    if (env != null) return env;
+    var dir = File(Platform.resolvedExecutable).parent;
+    for (var i = 0; i < 8; i++) {
+      final exe = Platform.isWindows ? 'openthx-engine.exe' : 'openthx-engine';
+      if (File('${dir.path}${Platform.pathSeparator}engine${Platform.pathSeparator}$exe').existsSync()) return dir.path;
+      dir = dir.parent;
+    }
+    return null;
+  }
+
+  void _send(Map<String, Object> msg) => _socket?.write('${jsonEncode(msg)}\n');
+
+  /// Bumped whenever the engine switches to other settings, so editors reload.
+  int settingsVersion = 0;
+  Completer<Map<String, dynamic>>? _settings;
+
+  /// The stream and device settings in use, as Settings protobuf bytes.
+  Future<(Uint8List, Uint8List)> fetchSettings() async {
+    _settings ??= Completer();
+    final pending = _settings!;
+    _send({'cmd': 'get_settings'});
+    final msg = await pending.future.timeout(const Duration(seconds: 3));
+    return (base64Decode(msg['stream'] as String), base64Decode(msg['device'] as String));
+  }
+
+  /// Apply edited settings (EQ, effects, calibration).
+  void sendSettings(Uint8List stream, Uint8List device) =>
+      _send({'cmd': 'set_settings', 'stream': base64Encode(stream), 'device': base64Encode(device)});
+
+  void setProfile(String name) => _send({'cmd': 'set_profile', 'name': name});
+
+  bool restartingThx = false;
+
+  /// Windows only: restart the THX service (UAC prompt). With [full], also
+  /// Windows Audio, which invalidates every playing stream, so the engine is
+  /// restarted too. Returns an error message, or null on success.
+  Future<String?> restartThx({bool full = false}) async {
+    final root = _findRoot();
+    if (root == null) return 'Could not find tools\\restart_thx.ps1';
+    restartingThx = true;
+    notifyListeners();
+    try {
+      final script = '$root\\tools\\restart_thx.ps1';
+      final result = await Process.run('powershell', [
+        '-NoProfile',
+        '-Command',
+        "\$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList "
+            "'-NoProfile -ExecutionPolicy Bypass -File \"$script\"${full ? ' -Full' : ''}'; exit \$p.ExitCode",
+      ]);
+      if (result.exitCode != 0) return 'Restart was cancelled or failed (exit code ${result.exitCode}).';
+      if (!full) return null; // the engine's streams are unaffected
+      _send({'cmd': 'quit'});
+      _process?.kill();
+      _process = null;
+      _socket?.destroy();
+      _socket = null;
+      _retry?.cancel();
+      _attempts = 0; // launches a fresh engine
+      connection = EngineConnection.starting;
+      notifyListeners();
+      await Future<void>.delayed(const Duration(seconds: 2));
+      await _connect();
+      return null;
+    } finally {
+      restartingThx = false;
+      notifyListeners();
+    }
+  }
+
+  /// 'openthx' or 'bypass' make CABLE Input Windows' output; 'thx' (Windows
+  /// only) makes it Speakers (THX Spatial), so apps go through real THX.
+  void setMode(String mode) => _send({'cmd': 'set_mode', 'mode': mode});
+
+  @override
+  void dispose() {
+    _retry?.cancel();
+    _socket?.destroy();
+    _process?.kill();
+    super.dispose();
+  }
+}
