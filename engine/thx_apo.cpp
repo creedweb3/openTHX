@@ -8,6 +8,7 @@
 #include <evntprov.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -501,8 +502,20 @@ bool ThxApo::start(int in_channels, int frames) {
     m.rand_state = 1;
     if (thx_engine_singleton && *thx_engine_singleton)
         for (int i = 0; i < 48; i++) m.rand_state = m.rand_state * 0x343fd + 0x269ec3;
+    // Investigation: start from a thread that had already made this many
+    // rand() draws (a long-running audiodg thread, as for real THX).
+    if (const char *draws = getenv("OPENTHX_RAND_DRAWS")) {
+        m.rand_state = 1;
+        for (long i = atol(draws); i > 0; i--) m.rand_state = m.rand_state * 0x343fd + 0x269ec3;
+    }
     HRESULT locked = E_FAIL;
     with_rand_state(m.rand_state, [&] { locked = m.cfg->LockForProcess(1, ins, 1, outs); });
+    // Investigation: processing on another thread than LockForProcess, which
+    // had made this many rand() draws (as audiodg's processing thread may).
+    if (const char *draws = getenv("OPENTHX_RAND_DRAWS2")) {
+        m.rand_state = 1;
+        for (long i = atol(draws); i > 0; i--) m.rand_state = m.rand_state * 0x343fd + 0x269ec3;
+    }
     if (FAILED(locked)) return false;
     m.running = true;
 

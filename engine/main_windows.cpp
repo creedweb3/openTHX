@@ -1368,6 +1368,21 @@ int main(int argc, char **argv) {
                     for (auto &p : pipes) apply_settings(*p);
                 }
             }
+            // Import from Razer now, even with nothing playing.
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                if (st.pending_import) {
+                    st.pending_import = false;
+                    if (import_razer(st)) {
+                        for (auto &[a, m] : st.app_modes) add_known_app(st, a);
+                        st.auto_dirty = true;
+                        st.settings_version++;
+                        fprintf(stderr, "openthx: imported Razer THX settings\n");
+                    }
+                    device = read_file(profile_path("device"));
+                    comm = read_file(profile_path("comm"));
+                }
+            }
             // Follow the apps on the cable: a pipe per app playing, closed when
             // its session goes away or it has been silent for 10 s.
             auto list = openthx::list_sessions(sessions);
@@ -1452,14 +1467,13 @@ int main(int argc, char **argv) {
         for (auto &p : pipes) p->drain(channels);
 
         std::string mode, change, blob_name, focus;
-        bool blobs = false, import = false;
+        bool blobs = false;
         openthx::Blob next_stream, next_device, next_comm;
         {
             std::lock_guard<std::mutex> g(st.lock);
             mode = st.mode;
             focus = st.app_name;
             change.swap(st.pending_profile);
-            std::swap(import, st.pending_import);
             if (st.pending_blobs) {
                 blobs = true;
                 st.pending_blobs = false;
@@ -1468,16 +1482,6 @@ int main(int argc, char **argv) {
                 next_comm.swap(st.next_comm);
                 blob_name = st.next_name;
             }
-        }
-        if (import) {
-            std::lock_guard<std::mutex> g(st.lock);
-            if (import_razer(st)) {
-                for (auto &[a, m] : st.app_modes) add_known_app(st, a);
-                st.auto_dirty = true;
-                fprintf(stderr, "openthx: imported Razer THX settings\n");
-            }
-            device = read_file(profile_path("device"));
-            comm = read_file(profile_path("comm"));
         }
         if (!change.empty()) {  // a profile picked by hand, for every app
             override_profile = change.rfind("mode:", 0) == 0 ? "" : change;
