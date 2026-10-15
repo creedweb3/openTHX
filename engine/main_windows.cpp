@@ -533,6 +533,59 @@ std::string sound_key(const openthx::Blob &b) {
     return f[1] + "|" + f[2] + "|" + f[3] + "|" + f[4] + "|" + f[5];
 }
 
+void put_varint(std::string &out, uint64_t v) {
+    while (v >= 0x80) {
+        out += (char)((v & 0x7F) | 0x80);
+        v >>= 7;
+    }
+    out += (char)v;
+}
+
+std::string varint_field(int tag, uint64_t v) {
+    std::string out;
+    put_varint(out, (uint64_t)tag << 3);
+    put_varint(out, v);
+    return out;
+}
+
+std::string bytes_field(int tag, const std::string &body) {
+    std::string out;
+    put_varint(out, ((uint64_t)tag << 3) | 2);
+    put_varint(out, body.size());
+    return out + body;
+}
+
+// The body of a length-delimited field as top_fields returns it (key, length, body).
+std::string field_body(const std::string &raw) {
+    size_t i = 0;
+    for (int k = 0; k < 2 && i < raw.size(); k++)
+        while (i < raw.size() && (raw[i++] & 0x80)) {}
+    return raw.substr(std::min(i, raw.size()));
+}
+
+// `msg` with the given top-level fields replaced (by already encoded fields).
+openthx::Blob with_fields(const openthx::Blob &msg, const std::map<int, std::string> &replace) {
+    std::string out;
+    for (auto &[tag, raw] : top_fields(msg))
+        if (!replace.count(tag)) out += raw;
+    for (auto &[tag, raw] : replace) out += raw;
+    return openthx::Blob(out.begin(), out.end());
+}
+
+// Razer's SPATIAL OFF (research/FEATURES.md 2.1): THX keeps running with the
+// virtualizer off (preset 0), EQ off, and bass, treble, normalization and
+// vocal clarity off. Stereo then passes through unchanged (after THX's
+// latency); surround is downmixed by THX's renderer.
+openthx::Blob spatial_off_device(const openthx::Blob &device) {
+    std::string global = field_body(top_fields(device)[8]);
+    openthx::Blob g(global.begin(), global.end());
+    g = with_fields(g, {{1, varint_field(1, 0)}, {4, varint_field(4, 0)}, {6, varint_field(6, 0)},
+                        {8, varint_field(8, 0)}, {10, varint_field(10, 0)}});
+    return with_fields(device, {{1, varint_field(1, 0)}, {7, varint_field(7, 0)}, {8, bytes_field(8, std::string(g.begin(), g.end()))}});
+}
+
+openthx::Blob spatial_off_comm(const openthx::Blob &comm) { return with_fields(comm, {{2, varint_field(2, 0)}}); }
+
 bool write_file(const std::string &path, const openthx::Blob &b) {
     FILE *f = fopen(path.c_str(), "wb");
     if (!f) return false;
@@ -1081,9 +1134,17 @@ int main(int argc, char **argv) {
     // every app; otherwise each app uses its own mode. The key says which
     // settings a pipe has, so it is only updated when they change.
     std::string override_profile = profile_given ? profile : "";
-    auto settings_for = [&](const std::string &exe, openthx::Blob &s, std::string &path, std::string &key) {
+    bool spatial_off = false;  // Stereo mode: Razer's SPATIAL OFF for every app
+    auto settings_for = [&](const std::string &exe, openthx::Blob &s, std::string &path, std::string &key, openthx::Blob &d,
+                            openthx::Blob &c) {
         path.clear();
-        if (override_profile == kRazerDevice || override_profile == kRazerLive) {
+        d = device;
+        c = comm;
+        if (spatial_off) {
+            d = s = spatial_off_device(device);
+            c = spatial_off_comm(comm);
+            key = "off";
+        } else if (override_profile == kRazerDevice || override_profile == kRazerLive) {
             openthx::Blob d, c;
             razer_settings(override_profile == kRazerLive ? exe : "", s, d, c);
             key = override_profile + ":" + std::string(s.begin(), s.end());
@@ -1096,21 +1157,17 @@ int main(int argc, char **argv) {
             s = mode_settings(exe, m, device, path);
             key = "mode:" + m + ":" + path;
         }
-        key += "|" + std::string(device.begin(), device.end()) + "|" + std::string(comm.begin(), comm.end()) + "|" +
-               std::string(s.begin(), s.end());
+        key += "|" + std::string(d.begin(), d.end()) + "|" + std::string(c.begin(), c.end()) + "|" + std::string(s.begin(), s.end());
     };
     std::vector<std::unique_ptr<openthx::AppPipe>> pipes;
-    // Stereo (bypass) mode switches THX's DSP off, so THX copies stereo and
-    // downmixes surround itself, as when Razer's app turns THX off.
-    bool thx_on = true;
     auto apply_settings = [&](openthx::AppPipe &p) {
-        openthx::Blob s;
+        openthx::Blob s, d, c;
         std::string path, key;
-        settings_for(p.exe, s, path, key);
+        settings_for(p.exe, s, path, key, d, c);
         if (s.empty() || key == p.settings_key) return;
         p.settings_key = key;
         p.stream_path = path;
-        p.thx.set_settings(s, device, comm);
+        p.thx.set_settings(s, d, c);
     };
     auto start_pipe = [&](const openthx::AppSession &a) -> bool {
         auto p = std::make_unique<openthx::AppPipe>();
@@ -1123,14 +1180,13 @@ int main(int argc, char **argv) {
             fprintf(stderr, "openthx: cannot capture %s (pid %lu)\n", a.exe.c_str(), (unsigned long)a.pid);
             return false;
         }
-        openthx::Blob s;
+        openthx::Blob s, d, c;
         std::string key;
-        settings_for(a.exe, s, p->stream_path, key);
+        settings_for(a.exe, s, p->stream_path, key, d, c);
         p->settings_key = key;
         p->thx.verbose = verbose;
         if (!p->thx.load(dll.c_str())) return false;
-        p->thx.set_settings(s, device, comm);
-        p->thx.set_enabled(thx_on);
+        p->thx.set_settings(s, d, c);
         if (!p->thx.start(channels, kBlock)) {
             fprintf(stderr, "openthx: THX failed to start for %s\n", a.exe.c_str());
             return false;
@@ -1178,9 +1234,9 @@ int main(int argc, char **argv) {
                 std::lock_guard<std::mutex> g(st.lock);
                 if (fade_on_switch && !prev_mode.empty() && st.mode != prev_mode && st.mode == "openthx") fade = 0.0f;  // switched to openTHX
                 prev_mode = st.mode;
-                if ((st.mode != "bypass") != thx_on) {
-                    thx_on = st.mode != "bypass";
-                    for (auto &p : pipes) p->thx.set_enabled(thx_on);
+                if ((st.mode == "bypass") != spatial_off) {
+                    spatial_off = st.mode == "bypass";
+                    for (auto &p : pipes) apply_settings(*p);
                 }
             }
             // Follow the apps on the cable: a pipe per app playing, closed when
@@ -1325,9 +1381,9 @@ int main(int argc, char **argv) {
         {
             auto it = std::find_if(pipes.begin(), pipes.end(), [&](auto &p) { return p->exe == focus; });
             if (it != pipes.end()) {
-                openthx::Blob s;
+                openthx::Blob s, d, c;
                 std::string path, key;
-                settings_for(focus, s, path, key);
+                settings_for(focus, s, path, key, d, c);
                 std::string title = !override_profile.empty() ? override_profile : mode_title(st, focus, effective_mode(st, focus));
                 std::lock_guard<std::mutex> g(st.lock);
                 if (st.profile != title || ((*it)->settings_key != "edited" && st.stream != s)) {

@@ -225,9 +225,14 @@ compares loopback recordings of the headphones; offline renders with
   THX's 5 s reset, a 44.1 kHz source and 60 s of continuous noise.
 - openTHX's fade-in after a switch to openTHX is the one intended
   difference (first 0.3 s after switching).
-- THX switched off (GetDSPEnabled = 0, what Razer does when its app turns
-  THX off) copies stereo unchanged and downmixes 7.1 as
-  L = FL + 0.7071 C + 0.7071 LFE + 0.5 SL + 0.5 RL (R likewise). openTHX's
-  Stereo mode now switches THX off instead of passing the front pair.
+- THX switched off (GetDSPEnabled = 0, what Razer does when its app
+  exits) copies stereo unchanged and downmixes 7.1 as
+  L = FL + 0.7071 C + 0.7071 LFE + 0.5 SL + 0.5 RL (R likewise).
+- Razer's SPATIAL OFF toggle instead keeps THX running with the
+  virtualizer off (preset 0) and EQ, bass, treble, normalization and vocal
+  clarity off: stereo comes out unchanged after THX's 79-sample latency,
+  7.1 through THX's renderer downmix (-7 dB from the plain downmix above).
+  openTHX's Stereo mode now applies those settings (exact against an
+  offline render; not yet compared with Razer's toggle itself).
 - Full matrix on a freshly started engine (OPENTHX_NO_FADE=1 to leave out
   the intended fade-in after a switch): all eight signals bit-identical.

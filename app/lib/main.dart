@@ -453,7 +453,7 @@ class AudioPage extends StatelessWidget {
         const SizedBox(height: 12),
         Text(switch (st.mode) {
           'thx' => 'Windows output: Speakers (THX Spatial). Apps go through real THX.',
-          'bypass' => "Windows output: CABLE Input. THX is off, as when Razer's app turns it off.",
+          'bypass' => "Windows output: CABLE Input. Spatial off, as Razer's SPATIAL OFF.",
           'openthx' => 'Windows output: CABLE Input. Apps go through openTHX.',
           _ => 'Windows output is "${st.defaultOutput}", so neither openTHX nor THX is processing. Pick one above.',
         }, style: TextStyle(fontWeight: st.mode == 'other' ? FontWeight.w800 : FontWeight.w400)),
@@ -570,7 +570,7 @@ class _ModeLegend extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const items = [
-      ('Stereo', 'THX switched off: stereo as is, surround downmixed', Palette.white),
+      ('Stereo', "Razer's SPATIAL OFF: no virtual speakers, EQ or effects", Palette.white),
       ('Spatial', '8 virtual speakers', Palette.mint),
       ('Competitive', 'Per-game, pinpoint enemies', Palette.lavender),
       ('Environmental', 'Per-game, immersive rooms', Palette.rose),
