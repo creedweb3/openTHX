@@ -26,6 +26,7 @@ class EngineStatus {
     this.appName = '',
     this.apps = const [],
     this.settingsVersion = 0,
+    this.testChannel = -1,
     this.outputs = const [],
   });
 
@@ -54,9 +55,12 @@ class EngineStatus {
               mode: a['mode'] as String? ?? 'spatial',
               game: a['game'] as String? ?? '',
               modes: (a['modes'] as List? ?? const []).cast<String>(),
+              title: a['title'] as String? ?? '',
+              active: a['active'] as bool? ?? false,
             ),
         ],
         settingsVersion: j['settings_version'] as int? ?? 0,
+        testChannel: j['test_channel'] as int? ?? -1,
         outputs: (j['outputs'] as List?)?.cast<String>() ?? const [],
       );
 
@@ -92,6 +96,9 @@ class EngineStatus {
   /// Changes whenever the engine replaces the settings in use.
   final int settingsVersion;
 
+  /// Speaker playing a test sound now (THX channel order), or -1.
+  final int testChannel;
+
   /// Devices openTHX can play to.
   final List<String> outputs;
 
@@ -102,10 +109,17 @@ class EngineStatus {
 /// An app and its sound mode: "stereo", "spatial", or for a game in Razer's
 /// table "IMM" (THX Environmental Mode) / "COM" (THX Competitive Mode).
 class AppMode {
-  const AppMode({required this.name, required this.mode, this.game = '', this.modes = const []});
+  const AppMode(
+      {required this.name, required this.mode, this.game = '', this.modes = const [], this.title = '', this.active = false});
 
   final String name;
   final String mode;
+
+  /// The program's own description (Razer's list shows it), else the exe name.
+  final String title;
+
+  /// Playing through openTHX now.
+  final bool active;
 
   /// The game's name when Razer's table lists this executable, else empty.
   final String game;
@@ -205,6 +219,9 @@ class EngineClient extends ChangeNotifier {
     }
   }
 
+  /// The openTHX folder (holding `engine` and `profiles`), or null.
+  static String? findRoot() => _findRoot();
+
   static String? _findRoot() {
     final env = Platform.environment['OPENTHX_ROOT'];
     if (env != null) return env;
@@ -245,6 +262,14 @@ class EngineClient extends ChangeNotifier {
       });
 
   void setProfile(String name) => _send({'cmd': 'set_profile', 'name': name});
+
+  /// Forget an app that is not playing (Razer's close icon).
+  void removeApp(String app) => _send({'cmd': 'remove_app', 'app': app});
+
+  /// Test sound on one speaker, or on every speaker in Razer's order.
+  void testSpeakers([int? channel]) => _send({'cmd': 'test', 'channel': ?channel});
+
+  void stopTest() => _send({'cmd': 'test_stop'});
 
   /// Sound mode used while [app] plays (see [AppMode]).
   void setAppMode(String app, String mode) => _send({'cmd': 'set_app_mode', 'app': app, 'mode': mode});

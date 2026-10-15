@@ -1249,6 +1249,10 @@ int main(int argc, char **argv) {
             fprintf(stderr, "openthx: cannot capture %s (pid %lu)\n", a.exe.c_str(), (unsigned long)a.pid);
             return false;
         }
+        // Capture from now on, while THX starts (the capture buffer holds 2 s),
+        // so the start of the app's audio is not lost.
+        p->client->Start();
+        ULONGLONG t0 = GetTickCount64();
         openthx::Blob s, d, c;
         std::string key;
         settings_for(a.exe, s, p->stream_path, key, d, c);
@@ -1260,9 +1264,9 @@ int main(int argc, char **argv) {
             fprintf(stderr, "openthx: THX failed to start for %s\n", a.exe.c_str());
             return false;
         }
-        p->client->Start();
         p->last_data = GetTickCount64();
-        fprintf(stderr, "openthx: %s (pid %lu) playing\n", a.exe.c_str(), (unsigned long)a.pid);
+        fprintf(stderr, "openthx: %s (pid %lu) playing (THX ready in %llu ms)\n", a.exe.c_str(), (unsigned long)a.pid,
+                (unsigned long long)(GetTickCount64() - t0));
         pipes.push_back(std::move(p));
         return true;
     };

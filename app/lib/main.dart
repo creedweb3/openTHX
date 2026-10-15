@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'engine.dart';
+import 'eq_profiles.dart';
 import 'settings.dart';
 
 void main() => runApp(const OpenThxApp());
@@ -154,16 +155,24 @@ class ModeTag extends StatelessWidget {
 // ---- Settings editor state shared by the EQ and calibration tabs -------------------
 
 class SettingsEditor extends ChangeNotifier {
-  SettingsEditor(this.engine) {
+  SettingsEditor(this.engine) : profiles = _profileFile == null ? EqProfileStore.defaults() : EqProfileStore.load(_profileFile!) {
     engine.addListener(_onEngine);
   }
 
+  /// `<root>/profiles/eq_profiles.json`, next to the engine's own files.
+  static final File? _profileFile = (() {
+    final root = EngineClient.findRoot();
+    final sep = Platform.pathSeparator;
+    return root == null ? null : File('$root${sep}profiles${sep}eq_profiles.json');
+  })();
+
   final EngineClient engine;
+  final EqProfileStore profiles;
   ThxSettings? settings;
-  String preset = 'Custom';
   int _loadedVersion = -1;
   bool _loading = false;
   Timer? _debounce;
+  Timer? _saveTimer;
 
   void _onEngine() {
     if (engine.connection == EngineConnection.connected && engine.settingsVersion != _loadedVersion && !_loading) load();
@@ -175,7 +184,6 @@ class SettingsEditor extends ChangeNotifier {
       final (stream, device, comm) = await engine.fetchSettings();
       settings = ThxSettings(stream, device, comm);
       _loadedVersion = engine.settingsVersion;
-      preset = eqPresets.entries.firstWhere((e) => _same(e.value, settings!.eq), orElse: () => const MapEntry('Custom', [])).key;
       notifyListeners();
     } on TimeoutException {
       // retried on the next status update
@@ -183,8 +191,6 @@ class SettingsEditor extends ChangeNotifier {
       _loading = false;
     }
   }
-
-  static bool _same(List<double> a, List<double> b) => a.length == b.length && [for (var i = 0; i < a.length; i++) (a[i] - b[i]).abs() < 0.05].every((x) => x);
 
   /// Apply an edit locally at once and send it to the engine shortly after,
   /// so dragging a slider does not flood THX with updates.
@@ -197,10 +203,84 @@ class SettingsEditor extends ChangeNotifier {
     _debounce = Timer(const Duration(milliseconds: 120), () => engine.sendSettings(s.streamBytes(), s.deviceBytes(), s.commBytes()));
   }
 
+  // ---- Global EQ profiles (Razer's eqProfile list, saved by the app) ----
+
+  /// Selecting, adding or deleting a profile applies its bands and all three
+  /// effects, as Razer does whenever the selected profile changes.
+  void _applyProfile() {
+    _profilesChanged();
+    edit(profiles.current.applyTo);
+  }
+
+  void selectProfile(int index) {
+    profiles.select(index);
+    _applyProfile();
+  }
+
+  void addProfile() {
+    profiles.add();
+    _applyProfile();
+  }
+
+  void deleteProfile() {
+    if (profiles.delete()) _applyProfile();
+  }
+
+  void renameProfile(String name) {
+    if (profiles.rename(name)) _profilesChanged();
+  }
+
+  void moveProfile(int delta) {
+    if (profiles.move(delta)) _profilesChanged();
+  }
+
+  /// One band dragged to a whole dB value. On a built-in profile this forks
+  /// a "Custom N" profile, which is then applied (default effects included).
+  void setBand(int band, int db) {
+    final s = settings;
+    if (s == null) return;
+    final bands = [for (final g in s.eq) g.round()]..[band] = db;
+    if (profiles.setBands(bands)) {
+      _applyProfile();
+    } else {
+      _profilesChanged();
+      edit((x) => x.setEq([for (final b in profiles.current.bands) b.toDouble()]));
+    }
+  }
+
+  /// A knob or switch change, kept in the selected profile (built-in too).
+  void setEffect(Effect e, {bool? on, int? value}) {
+    final s = settings;
+    if (s == null) return;
+    final v = EffectValue(value ?? (s.effectLevel(e) * 100).round(), on ?? s.effectOn(e));
+    profiles.setEffect(e, v);
+    _profilesChanged();
+    edit((x) => x.setEffect(e, on: v.on, level: profiles.current.effects[e]!.value / 100));
+  }
+
+  void _profilesChanged() {
+    notifyListeners();
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 300), _saveProfiles);
+  }
+
+  void _saveProfiles() {
+    try {
+      final f = _profileFile;
+      if (f != null) profiles.save(f);
+    } on FileSystemException catch (e) {
+      debugPrint('Could not save EQ profiles: $e');
+    }
+  }
+
   @override
   void dispose() {
     engine.removeListener(_onEngine);
     _debounce?.cancel();
+    if (_saveTimer?.isActive ?? false) {
+      _saveTimer!.cancel();
+      _saveProfiles();
+    }
     super.dispose();
   }
 }
@@ -636,21 +716,47 @@ class EqPage extends StatelessWidget {
     final s = editor.settings;
     if (s == null) return const BrutalCard(child: Text('Loading settings…'));
     final gains = s.eq;
+    final store = editor.profiles;
+    final current = store.current;
     final presets = BrutalCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const CardTitle('Presets'),
+        const CardTitle('Global EQ'),
         const SizedBox(height: 12),
-        for (final name in [...eqPresets.keys, 'Custom']) ...[
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          BrutalButton(label: 'NEW', color: Palette.mint, semanticLabel: 'New custom EQ profile', onPressed: editor.addProfile),
           BrutalButton(
-            label: name.toUpperCase(),
-            color: name == editor.preset ? Palette.yellow : Palette.white,
-            selected: false,
-            onPressed: name == 'Custom'
+            label: 'RENAME',
+            onPressed: current.builtIn
                 ? null
-                : () {
-                    editor.preset = name;
-                    editor.edit((x) => x.setEq(eqPresets[name]!));
+                : () async {
+                    final name = await showDialog<String>(context: context, builder: (_) => RenameDialog(initial: current.name));
+                    if (name != null) editor.renameProfile(name);
                   },
+          ),
+          BrutalButton(
+            label: 'DELETE',
+            color: Palette.pink,
+            onPressed: current.builtIn
+                ? null
+                : () async {
+                    final ok = await showDialog<bool>(context: context, builder: (_) => DeleteDialog(name: current.name));
+                    if (ok == true) editor.deleteProfile();
+                  },
+          ),
+          BrutalButton(label: '↑', semanticLabel: 'Move up', onPressed: store.selected == 0 ? null : () => editor.moveProfile(-1)),
+          BrutalButton(
+            label: '↓',
+            semanticLabel: 'Move down',
+            onPressed: store.selected == store.profiles.length - 1 ? null : () => editor.moveProfile(1),
+          ),
+        ]),
+        const SizedBox(height: 16),
+        for (var i = 0; i < store.profiles.length; i++) ...[
+          BrutalButton(
+            label: store.profiles[i].name.toUpperCase(),
+            color: i == store.selected ? Palette.yellow : Palette.white,
+            semanticLabel: '${store.profiles[i].name} EQ profile${i == store.selected ? ', selected' : ''}',
+            onPressed: () => editor.selectProfile(i),
           ),
           const SizedBox(height: 10),
         ],
@@ -659,7 +765,7 @@ class EqPage extends StatelessWidget {
     final bands = BrutalCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
-          Expanded(child: CardTitle(editor.preset)),
+          Expanded(child: CardTitle(current.name)),
           Text('-12 dB to +12 dB', style: _mono.copyWith(fontSize: 13)),
         ]),
         const SizedBox(height: 16),
@@ -687,8 +793,7 @@ class EqPage extends StatelessWidget {
                             divisions: 24,
                             semanticFormatterCallback: (v) => '${bandLabels[i]} Hz ${v.round()} dB',
                             onChanged: (v) {
-                              editor.preset = 'Custom';
-                              editor.edit((x) => x.setEq([...gains]..[i] = v));
+                              if (v.round() != gains[i].round()) editor.setBand(i, v.round());
                             },
                           ),
                         ),
@@ -760,7 +865,7 @@ class EffectCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = editor.settings!;
     final on = s.effectOn(effect);
-    final level = (s.effectLevel(effect) * 100).round();
+    final level = (s.effectLevel(effect) * 100).round().clamp(EffectValue.min, EffectValue.max);
     return Container(
       width: 220,
       padding: const EdgeInsets.all(14),
@@ -772,21 +877,111 @@ class EffectCard extends StatelessWidget {
             label: on ? 'ON' : 'OFF',
             color: on ? Palette.ink : Palette.white,
             semanticLabel: label,
-            onPressed: () => editor.edit((x) => x.setEffect(effect, on: !on)),
+            onPressed: () => editor.setEffect(effect, on: !on),
           ),
         ]),
         const SizedBox(height: 6),
         Text('$level', style: _mono.copyWith(fontSize: 32)),
+        // Razer's knob: whole numbers 10..100; off is the switch above.
         Slider(
-          value: level.toDouble().clamp(0, 100),
-          min: 0,
-          max: 100,
+          value: level.toDouble(),
+          min: EffectValue.min.toDouble(),
+          max: EffectValue.max.toDouble(),
+          divisions: EffectValue.max - EffectValue.min,
           semanticFormatterCallback: (v) => '$label ${v.round()}',
-          onChanged: (v) => editor.edit((x) => x.setEffect(effect, level: v / 100)),
+          onChanged: (v) {
+            if (v.round() != level) editor.setEffect(effect, value: v.round());
+          },
         ),
       ]),
     );
   }
+}
+
+/// Hard-edged dialog frame used by the EQ profile dialogs.
+class BrutalDialog extends StatelessWidget {
+  const BrutalDialog({super.key, required this.title, required this.children});
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: BrutalCard(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              CardTitle(title),
+              const SizedBox(height: 14),
+              ...children,
+            ]),
+          ),
+        ),
+      );
+}
+
+/// Rename a custom EQ profile; Razer's field takes at most 25 characters.
+class RenameDialog extends StatefulWidget {
+  const RenameDialog({super.key, required this.initial});
+
+  final String initial;
+
+  @override
+  State<RenameDialog> createState() => _RenameDialogState();
+}
+
+class _RenameDialogState extends State<RenameDialog> {
+  late final controller = TextEditingController(text: widget.initial)..selection = TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    void done() => Navigator.pop(context, controller.text);
+    return BrutalDialog(title: 'Rename', children: [
+      TextField(
+        controller: controller,
+        autofocus: true,
+        maxLength: EqProfileStore.maxNameLength,
+        onSubmitted: (_) => done(),
+        decoration: const InputDecoration(
+          filled: true,
+          fillColor: Palette.white,
+          border: OutlineInputBorder(borderRadius: BorderRadius.zero, borderSide: _border),
+          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.zero, borderSide: _border),
+          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.zero, borderSide: BorderSide(color: Palette.blue, width: 3)),
+        ),
+      ),
+      const SizedBox(height: 8),
+      Wrap(alignment: WrapAlignment.end, spacing: 12, runSpacing: 12, children: [
+        BrutalButton(label: 'CANCEL', onPressed: () => Navigator.pop(context)),
+        BrutalButton(label: 'SAVE', color: Palette.yellow, onPressed: done),
+      ]),
+    ]);
+  }
+}
+
+/// Razer asks before deleting a custom EQ profile.
+class DeleteDialog extends StatelessWidget {
+  const DeleteDialog({super.key, required this.name});
+
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => BrutalDialog(title: 'Delete EQ profile', children: [
+        Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 16),
+        Wrap(alignment: WrapAlignment.end, spacing: 12, runSpacing: 12, children: [
+          BrutalButton(label: 'CANCEL', onPressed: () => Navigator.pop(context, false)),
+          BrutalButton(label: 'DELETE', color: Palette.pink, onPressed: () => Navigator.pop(context, true)),
+        ]),
+      ]);
 }
 
 // ---- Calibration ---------------------------------------------------------------------
@@ -889,12 +1084,20 @@ class _CalibrationPageState extends State<CalibrationPage> {
           ]),
         ),
         const SizedBox(height: 16),
-        BrutalButton(
-          label: 'RESET',
-          color: Palette.pink,
-          semanticLabel: 'Reset calibration to defaults',
-          onPressed: () => editor.edit((x) => x.resetCalibration()),
-        ),
+        Wrap(spacing: 12, runSpacing: 12, children: [
+          BrutalButton(
+            label: editor.engine.status.testChannel >= 0 ? 'STOP' : 'TEST',
+            color: Palette.mint,
+            semanticLabel: 'Play a test sound on every speaker',
+            onPressed: () => editor.engine.status.testChannel >= 0 ? editor.engine.stopTest() : editor.engine.testSpeakers(),
+          ),
+          BrutalButton(
+            label: 'RESET',
+            color: Palette.pink,
+            semanticLabel: 'Reset calibration to defaults',
+            onPressed: () => editor.edit((x) => x.resetCalibration()),
+          ),
+        ]),
       ]),
     );
     final field = BrutalCard(
@@ -947,7 +1150,11 @@ class _CalibrationPageState extends State<CalibrationPage> {
         color: isSelected ? Palette.blue : Palette.white,
         size: const Size(48, 48),
         semanticLabel: '${names[sp.channel.clamp(0, 7)]} speaker',
-        onPressed: () => setState(() => selected = sp.channel),
+        // As in Razer's map: picking a speaker also plays its test sound.
+        onPressed: () {
+          setState(() => selected = sp.channel);
+          widget.editor.engine.testSpeakers(sp.channel);
+        },
       ),
     );
   }
@@ -1199,20 +1406,37 @@ class AppsPage extends StatelessWidget {
         ),
         for (final a in st.apps)
           Container(
-            color: a.name == st.appName ? Palette.cream : null,
+            color: a.active ? Palette.cream : null,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             decoration: const BoxDecoration(border: Border(top: BorderSide(color: Palette.ink, width: 2))),
             child: Row(children: [
               Expanded(
-                child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 8, runSpacing: 4, children: [
-                  Text(a.game.isNotEmpty ? a.game : a.name.replaceAll(RegExp(r'\.exe$', caseSensitive: false), ''),
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-                  if (a.game.isNotEmpty) const ModeTag('THX'),
-                  if (a.name == st.appName) const ModeTag('Playing', dim: true),
-                ]),
+                // Razer greys apps that are not playing.
+                child: Opacity(
+                  opacity: a.active ? 1 : 0.55,
+                  child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 8, runSpacing: 4, children: [
+                    Text(a.game.isNotEmpty ? a.game : (a.title.isNotEmpty ? a.title : a.name),
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                    if (a.game.isNotEmpty) const ModeTag('THX'),
+                    if (a.active) const ModeTag('Playing', dim: true),
+                  ]),
+                ),
               ),
               const SizedBox(width: 12),
               SizedBox(width: 280, child: picker(a)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 44,
+                child: a.active
+                    ? null
+                    : BrutalButton(
+                        label: '\u00d7',
+                        color: Palette.white,
+                        size: const Size(44, 44),
+                        semanticLabel: 'Remove ${a.title.isNotEmpty ? a.title : a.name}',
+                        onPressed: () => engine.removeApp(a.name),
+                      ),
+              ),
             ]),
           ),
         if (st.apps.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No apps yet. Play something through openTHX.')),

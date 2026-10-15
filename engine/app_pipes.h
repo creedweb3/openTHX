@@ -99,7 +99,7 @@ inline IAudioClient *open_process_loopback(DWORD pid, int channels, HANDLE event
     f.dwChannelMask = channels == 8 ? 0x63F : channels == 6 ? 0x60F : 0x3;
     f.SubFormat = kSubtypeFloat;
     if (FAILED(h.client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                                    400000, 0, (WAVEFORMATEX *)&f, nullptr)) ||
+                                    20000000, 0, (WAVEFORMATEX *)&f, nullptr)) ||  // 2 s: holds audio while THX starts
         FAILED(h.client->SetEventHandle(event))) {
         h.client->Release();
         return nullptr;

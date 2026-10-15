@@ -27,6 +27,14 @@ int main(int argc, char **argv) {
     if (argc < 5) return 2;
     int ch = atoi(argv[2]);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (getenv("OPENTHX_SECOND")) {  // a full instance run and destroyed first, as for an app that stopped
+        openthx::ThxApo first;
+        if (!first.load(L"C:\\Windows\\System32\\RZTHXHPAPO.dll")) return 1;
+        first.set_settings(read_file(argv[4]), argc > 5 ? read_file(argv[5]) : openthx::Blob(), argc > 6 ? read_file(argv[6]) : openthx::Blob());
+        if (!first.start(ch, 480)) return 1;
+        std::vector<float> zin(480 * ch, 0.1f), zout(480 * 2);
+        for (int i = 0; i < 200; i++) first.process(zin.data(), zout.data());
+    }
     if (getenv("OPENTHX_PROBE")) {  // an instance loaded and dropped first, as the engine does at start-up
         openthx::ThxApo probe;
         if (!probe.load(L"C:\\Windows\\System32\\RZTHXHPAPO.dll")) return 1;

@@ -119,7 +119,9 @@ int main(int argc, char **argv) {
         while (SUCCEEDED(cap->GetNextPacketSize(&n)) && n) {
             BYTE *data = nullptr;
             DWORD flags = 0;
-            cap->GetBuffer(&data, &n, &flags, nullptr, nullptr);
+            UINT64 devpos = 0, qpc = 0;
+            cap->GetBuffer(&data, &n, &flags, &devpos, &qpc);
+            if (getenv("PL_LOG")) fprintf(stderr, "%u %lu %llu %llu\n", n, (unsigned long)flags, (unsigned long long)devpos, (unsigned long long)qpc);
             size_t old = out.size();
             out.resize(old + (size_t)n * ch);
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT) std::fill(out.begin() + old, out.end(), 0.0f);
