@@ -772,11 +772,11 @@ int main(int argc, char **argv) {
     ren.client->Start();
     HANDLE events[] = {cap.event, ren.event};
     ULONGLONG last_default_check = 0, last_app_check = 0, last_razer_check = 0;
-    // Fade in after a switch to the cable or after silence, so THX settling on
-    // new audio (normalization, app volume not yet known) is not heard.
+    // Fade in after a switch to openTHX, so audio arriving before the app's
+    // volume is known is not heard. Real THX has no fade; within a mode the
+    // output is left untouched.
     const float fade_step = (float)kBlock / (0.3f * 48000.0f);
     float fade = 0.0f;
-    int silent_blocks = 0;
     std::string prev_mode;
     while (!quit) {
         if (cap.lost || ren.lost) {
@@ -790,12 +790,14 @@ int main(int argc, char **argv) {
         meter.poll(st);
         // Follow the app's volume quickly: right after a switch to the cable its
         // audio arrives at the app's level and must be undone before THX.
+        // The mode is followed as quickly, so a switch to openTHX starts its
+        // fade before the app's audio moves onto the cable.
         if (GetTickCount64() - last_app_check > 50) {
             app_volume.update(st);
+            update_mode_from_default(en, st);
             last_app_check = GetTickCount64();
         }
-        if (GetTickCount64() - last_default_check > 500) {  // follow output changes made anywhere (app, flyout)
-            update_mode_from_default(en, st);
+        if (GetTickCount64() - last_default_check > 500) {  // headphone volume, for the level display
             float scalar = 0, db = 0;
             BOOL mute = FALSE;
             if (out_volume) {
@@ -915,10 +917,7 @@ int main(int argc, char **argv) {
             float block_peak = 0;
             for (float v : block_in) block_peak = std::max(block_peak, fabsf(v));
             in_peak = std::max(in_peak, block_peak);
-            // Audio resuming after 0.5 s of silence (e.g. an app moved onto the
-            // cable) or a switch back to openTHX starts a new fade-in.
-            silent_blocks = block_peak < 1e-5f ? silent_blocks + 1 : 0;
-            if (silent_blocks > 50 || (mode != prev_mode && mode == "openthx")) fade = 0.0f;
+            if (mode != prev_mode && mode == "openthx") fade = 0.0f;  // switched to openTHX
             prev_mode = mode;
             // Front pair as it arrived, for bypass.
             for (int f = 0; f < kBlock; f++)
