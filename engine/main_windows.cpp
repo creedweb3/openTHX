@@ -1020,12 +1020,28 @@ void control_server(State &st, int port, std::atomic<bool> &quit) {
 
 }  // namespace
 
+// Started at logon (not by the app): when the devices are missing or go
+// away, start a fresh engine a few seconds later instead of stopping, since
+// no app is there to do it.
+int relaunch_later(bool managed, int code) {
+    if (managed) return code;
+    fprintf(stderr, "openthx: starting again in 5 s\n");
+    Sleep(5000);
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(nullptr, GetCommandLineW(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return code;
+}
+
 int main(int argc, char **argv) {
     std::string in_name = "CABLE Output", out_name, vol_name = "CABLE Input", thx_name = "THX Spatial";
     std::string profiles_dir = "profiles", profile = kRazerDevice;
     std::wstring dll = L"C:\\Windows\\System32\\RZTHXHPAPO.dll";
     int port = 47800;
-    bool verbose = false, profile_given = false;
+    bool verbose = false, profile_given = false, managed = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
@@ -1038,10 +1054,18 @@ int main(int argc, char **argv) {
         else if (a == "--port") port = atoi(next().c_str());
         else if (a == "--dll") dll = widen(next());
         else if (a == "--verbose") verbose = true;
+        else if (a == "--managed") managed = true;  // started by the app, which restarts it
         else {
             fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
         }
+    }
+
+    // One engine per user session: a second one would play everything twice.
+    HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\openTHXEngine");
+    if (single && GetLastError() == ERROR_ALREADY_EXISTS) {
+        fprintf(stderr, "openthx: another engine is already running\n");
+        return 4;
     }
 
     State st;
@@ -1110,6 +1134,11 @@ int main(int argc, char **argv) {
     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&en);
     IMMDevice *cable_dev = find_device(en, eRender, widen(vol_name), &st.input_name);
     st.outputs = list_outputs(en, vol_name, thx_name);
+    // Started without --out (e.g. at logon): the headphones picked in the app.
+    if (out_name.empty()) {
+        auto saved = read_lines(profiles_dir + "\\output.txt");
+        if (!saved.empty()) out_name = saved.front();
+    }
     // The headphones: as asked, else Windows' default output if it is a real
     // device, else the first real device.
     IMMDevice *out_dev = out_name.empty() ? nullptr : find_device(en, eRender, widen(out_name), &st.output_name);
@@ -1135,7 +1164,7 @@ int main(int argc, char **argv) {
     }
     if (!cable_dev || !out_dev) {
         fprintf(stderr, "openthx: output device '%s' not found\n", !cable_dev ? vol_name.c_str() : out_name.c_str());
-        return 1;
+        return relaunch_later(managed, 1);
     }
     IAudioEndpointVolume *volume = nullptr, *out_volume = nullptr;
     cable_dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&volume);
@@ -1157,7 +1186,7 @@ int main(int argc, char **argv) {
     }
 
     Stream ren;
-    if (!open_stream(out_dev, ren, "output", true)) return 1;
+    if (!open_stream(out_dev, ren, "output", true)) return relaunch_later(managed, 1);
     // Compare = switching Windows' output between the cable (openTHX) and the
     // real THX Spatial device, so apps go through one or the other.
     {
@@ -1313,8 +1342,8 @@ int main(int argc, char **argv) {
     std::string prev_mode;  // Windows' output at the last check; a switch to the cable fades in
     while (!quit) {
         if (ren.lost) {
-            // Streams on a vanished device never recover; exit so the app
-            // starts a fresh engine on whatever devices exist now.
+            // Streams on a vanished device never recover; exit so the app (or
+            // relaunch_later) starts a fresh engine on the devices there now.
             fprintf(stderr, "openthx: audio device lost (output); exiting\n");
             exit_code = 3;
             break;
@@ -1648,5 +1677,5 @@ int main(int argc, char **argv) {
     pipes.clear();
     server.join();
     console.detach();
-    return exit_code;
+    return exit_code == 3 ? relaunch_later(managed, exit_code) : exit_code;
 }

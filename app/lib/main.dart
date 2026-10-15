@@ -542,6 +542,8 @@ class AudioPage extends StatelessWidget {
           const Text('Switching changes Windows\' output device, like the sound flyout does.', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 16),
           RestartThxButton(engine: engine),
+          const SizedBox(height: 16),
+          StartWithWindows(engine: engine),
         ],
       ]),
     );
@@ -1441,6 +1443,44 @@ class AppsPage extends StatelessWidget {
           ),
         if (st.apps.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No apps yet. Play something through openTHX.')),
       ]),
+    );
+  }
+}
+
+/// Start the engine at logon, so openTHX processes audio without its window.
+class StartWithWindows extends StatefulWidget {
+  const StartWithWindows({super.key, required this.engine});
+
+  final EngineClient engine;
+
+  @override
+  State<StartWithWindows> createState() => _StartWithWindowsState();
+}
+
+class _StartWithWindowsState extends State<StartWithWindows> {
+  bool? on;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.engine.startsWithWindows().then((v) {
+      if (mounted) setState(() => on = v);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return BrutalButton(
+      label: on == true ? 'STARTS WITH WINDOWS: ON' : 'STARTS WITH WINDOWS: OFF',
+      color: on == true ? Palette.mint : Palette.white,
+      semanticLabel: 'Start openTHX with Windows',
+      onPressed: on == null
+          ? null
+          : () async {
+              await widget.engine.setStartWithWindows(!on!);
+              final v = await widget.engine.startsWithWindows();
+              if (mounted) setState(() => on = v);
+            },
     );
   }
 }

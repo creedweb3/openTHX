@@ -209,7 +209,7 @@ class EngineClient extends ChangeNotifier {
       final saved = File('$root${Platform.pathSeparator}profiles${Platform.pathSeparator}output.txt');
       final out = saved.existsSync() ? saved.readAsStringSync().trim() : '';
       _process = await Process.start(
-          '$root${Platform.pathSeparator}$exe', ['--profiles', 'profiles', if (out.isNotEmpty) ...['--out', out]],
+          '$root${Platform.pathSeparator}$exe', ['--profiles', 'profiles', '--managed', if (out.isNotEmpty) ...['--out', out]],
           workingDirectory: root);
       _engineExited = false;
       _process!.stderr.transform(utf8.decoder).listen((t) => debugPrint('[engine] $t'));
@@ -302,6 +302,28 @@ class EngineClient extends ChangeNotifier {
     } finally {
       restartingThx = false;
       notifyListeners();
+    }
+  }
+
+  static const _runKey = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
+
+  /// Whether the engine starts at logon (a per-user Run entry), so openTHX
+  /// keeps processing without its window, as Razer's service does.
+  Future<bool> startsWithWindows() async {
+    if (!Platform.isWindows) return false;
+    final r = await Process.run('reg', ['query', _runKey, '/v', 'openTHX']);
+    return r.exitCode == 0;
+  }
+
+  Future<void> setStartWithWindows(bool on) async {
+    final root = _findRoot();
+    if (!Platform.isWindows || root == null) return;
+    if (on) {
+      final engine = '$root\\engine\\openthx-engine.exe';
+      final command = '"$engine" --profiles "$root\\profiles"';
+      await Process.run('reg', ['add', _runKey, '/v', 'openTHX', '/t', 'REG_SZ', '/d', command, '/f']);
+    } else {
+      await Process.run('reg', ['delete', _runKey, '/v', 'openTHX', '/f']);
     }
   }
 
