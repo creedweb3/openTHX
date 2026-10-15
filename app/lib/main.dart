@@ -1081,38 +1081,49 @@ class _GamesPageState extends State<GamesPage> {
   }
 }
 
-// ---- Per-app profiles ---------------------------------------------------------------
+// ---- Per-app sound modes ----------------------------------------------------------
 
-/// Razer-style app list: each app gets its own profile, used while it plays.
+/// Razer-style app list: Stereo or THX Spatial Audio for every app, plus the
+/// game's own THX modes for games Razer recognises by executable name.
 class AppsPage extends StatelessWidget {
   const AppsPage({super.key, required this.engine});
 
   final EngineClient engine;
 
-  static String label(String file) {
-    final n = ProfileName.parse(file);
-    return n.mode == null ? n.title : '${n.title} · ${n.mode}';
-  }
+  static const modeLabels = {
+    'stereo': 'Stereo',
+    'spatial': 'THX Spatial Audio',
+    'IMM': 'THX Environmental Mode',
+    'COM': 'THX Competitive Mode',
+  };
 
-  Widget picker({required String value, required List<String> profiles, String? defaultLabel, required ValueChanged<String> onChanged}) {
-    final items = [
-      if (defaultLabel != null) DropdownMenuItem(value: '', child: Text(defaultLabel, overflow: TextOverflow.ellipsis)),
-      for (final p in profiles) DropdownMenuItem(value: p, child: Text(label(p), overflow: TextOverflow.ellipsis)),
-    ];
-    final known = value.isEmpty ? defaultLabel != null : profiles.contains(value);
+  Widget picker(AppMode a) {
+    final game = a.modes.any((m) => m == 'IMM' || m == 'COM');
     return Container(
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: block(shadow: 0),
+      decoration: block(shadow: 0, color: a.mode == 'IMM' || a.mode == 'COM' ? Palette.mint : Palette.white),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
-          value: known ? value : null,
-          hint: Text(value.isEmpty ? '' : label(value)),
+          value: a.modes.contains(a.mode) ? a.mode : null,
           isExpanded: true,
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Palette.ink),
           dropdownColor: Palette.white,
-          items: items,
-          onChanged: (v) => onChanged(v ?? ''),
+          items: [
+            for (final m in a.modes.where((m) => m == 'stereo' || m == 'spatial'))
+              DropdownMenuItem(value: m, child: Text(modeLabels[m]!)),
+            if (game)
+              const DropdownMenuItem(
+                enabled: false,
+                value: '',
+                child: Text('THX GAME PROFILE', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: Color(0xFF666666))),
+              ),
+            for (final m in a.modes.where((m) => m == 'IMM' || m == 'COM'))
+              DropdownMenuItem(value: m, child: Text(modeLabels[m]!)),
+          ],
+          onChanged: (m) {
+            if (m != null && m.isNotEmpty) engine.setAppMode(a.name, m);
+          },
         ),
       ),
     );
@@ -1121,48 +1132,43 @@ class AppsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final st = engine.status;
-    final defaultTitle = st.defaultProfile.isEmpty ? '' : label(st.defaultProfile);
     return Container(
       decoration: block(),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Container(
           padding: const EdgeInsets.all(16),
           decoration: const BoxDecoration(color: Palette.cream, border: Border(bottom: _border)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const CardTitle('Per-app profiles'),
-            const SizedBox(height: 6),
-            const Text('openTHX switches to an app\'s profile when that app starts playing. Apps set to Default use the profile below.'),
-            const SizedBox(height: 14),
-            Row(children: [
-              const SizedBox(width: 180, child: Text('DEFAULT', style: TextStyle(fontWeight: FontWeight.w900))),
-              Expanded(child: picker(value: st.defaultProfile, profiles: st.profiles, onChanged: engine.setDefaultProfile)),
-            ]),
-          ]),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              const Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                CardTitle('Apps'),
+                SizedBox(height: 6),
+                Text('Each app plays in its own mode. Games in THX\'s list also get their game profile.'),
+              ]),
+              BrutalButton(label: 'IMPORT FROM RAZER THX', color: Palette.lavender, onPressed: engine.importRazer),
+            ],
+          ),
         ),
         for (final a in st.apps)
           Container(
-            color: a.name == st.appName ? Palette.mint : null,
+            color: a.name == st.appName ? Palette.cream : null,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             decoration: const BoxDecoration(border: Border(top: BorderSide(color: Palette.ink, width: 2))),
             child: Row(children: [
-              SizedBox(
-                width: 180,
-                child: Row(children: [
-                  Flexible(
-                    child: Text(a.name.replaceAll(RegExp(r'\.exe$', caseSensitive: false), ''),
-                        overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-                  ),
-                  if (a.name == st.appName) ...[const SizedBox(width: 8), const ModeTag('Playing', dim: true)],
+              Expanded(
+                child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 8, runSpacing: 4, children: [
+                  Text(a.game.isNotEmpty ? a.game : a.name.replaceAll(RegExp(r'\.exe$', caseSensitive: false), ''),
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  if (a.game.isNotEmpty) const ModeTag('THX'),
+                  if (a.name == st.appName) const ModeTag('Playing', dim: true),
                 ]),
               ),
-              Expanded(
-                child: picker(
-                  value: a.profile,
-                  profiles: st.profiles,
-                  defaultLabel: 'Default ($defaultTitle)',
-                  onChanged: (p) => engine.setAppProfile(a.name, p),
-                ),
-              ),
+              const SizedBox(width: 12),
+              SizedBox(width: 280, child: picker(a)),
             ]),
           ),
         if (st.apps.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No apps yet. Play something through openTHX.')),

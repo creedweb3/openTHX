@@ -7,18 +7,19 @@ import 'package:openthx/pb.dart';
 import 'package:openthx/settings.dart';
 
 void main() {
-  test('status carries per-app profiles', () {
+  test('status carries per-app sound modes', () {
     final st = EngineStatus.fromJson({
-      'default_profile': 'Razer THX device live',
+      'settings_version': 3,
       'apps': [
-        {'name': 'TIDALPlayer.exe', 'profile': ''},
-        {'name': 'RDR2.exe', 'profile': 'RedDeadRedemption_IMM'},
+        {'name': 'TIDALPlayer.exe', 'mode': 'spatial', 'game': '', 'modes': ['stereo', 'spatial']},
+        {'name': 'RDR2.exe', 'mode': 'IMM', 'game': 'Red Dead Redemption 2', 'modes': ['stereo', 'spatial', 'IMM']},
       ],
     });
-    expect(st.defaultProfile, 'Razer THX device live');
+    expect(st.settingsVersion, 3);
     expect(st.apps.map((a) => a.name), ['TIDALPlayer.exe', 'RDR2.exe']);
-    expect(st.apps[1].profile, 'RedDeadRedemption_IMM');
-    expect(AppsPage.label('RedDeadRedemption_IMM'), 'Red Dead Redemption 2 · Environmental');
+    expect(st.apps[1].mode, 'IMM');
+    expect(st.apps[1].modes, ['stereo', 'spatial', 'IMM']);
+    expect(AppsPage.modeLabels[st.apps[1].mode], 'THX Environmental Mode');
   });
 
   test('profile file names become display names', () {

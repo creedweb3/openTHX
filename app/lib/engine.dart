@@ -25,7 +25,7 @@ class EngineStatus {
     this.appVolume = 1,
     this.appName = '',
     this.apps = const [],
-    this.defaultProfile = '',
+    this.settingsVersion = 0,
   });
 
   factory EngineStatus.fromJson(Map<String, dynamic> j) => EngineStatus(
@@ -47,10 +47,15 @@ class EngineStatus {
         appVolume: (j['app_volume'] as num?)?.toDouble() ?? 1,
         appName: j['app_name'] as String? ?? '',
         apps: [
-          for (final a in (j['apps'] as List? ?? const []))
-            (name: (a as Map<String, dynamic>)['name'] as String, profile: a['profile'] as String? ?? ''),
+          for (final a in (j['apps'] as List? ?? const []).cast<Map<String, dynamic>>())
+            AppMode(
+              name: a['name'] as String,
+              mode: a['mode'] as String? ?? 'spatial',
+              game: a['game'] as String? ?? '',
+              modes: (a['modes'] as List? ?? const []).cast<String>(),
+            ),
         ],
-        defaultProfile: j['default_profile'] as String? ?? '',
+        settingsVersion: j['settings_version'] as int? ?? 0,
       );
 
   final String profile;
@@ -79,13 +84,29 @@ class EngineStatus {
   final double appVolume;
   final String appName;
 
-  /// Apps with per-app profiles (Razer's list plus apps seen playing); an
-  /// empty profile means the default profile.
-  final List<({String name, String profile})> apps;
-  final String defaultProfile;
+  /// Razer-style per-app sound modes (Razer's list plus apps seen playing).
+  final List<AppMode> apps;
+
+  /// Changes whenever the engine replaces the settings in use.
+  final int settingsVersion;
 
   /// Loudness at the ears, relative to full scale at 100 % volume.
   double get atEarsDb => hpRmsDb + hpVolumeDb;
+}
+
+/// An app and its sound mode: "stereo", "spatial", or for a game in Razer's
+/// table "IMM" (THX Environmental Mode) / "COM" (THX Competitive Mode).
+class AppMode {
+  const AppMode({required this.name, required this.mode, this.game = '', this.modes = const []});
+
+  final String name;
+  final String mode;
+
+  /// The game's name when Razer's table lists this executable, else empty.
+  final String game;
+
+  /// Modes this app can use.
+  final List<String> modes;
 }
 
 enum EngineConnection { starting, connected, failed }
@@ -119,9 +140,9 @@ class EngineClient extends ChangeNotifier {
           final msg = jsonDecode(line) as Map<String, dynamic>;
           switch (msg['type']) {
             case 'status':
-              final previous = status.profile;
+              final previous = status;
               status = EngineStatus.fromJson(msg);
-              if (status.profile != previous) settingsVersion++;
+              if (status.profile != previous.profile || status.settingsVersion != previous.settingsVersion) settingsVersion++;
               notifyListeners();
             case 'settings':
               _settings?.complete(msg);
@@ -211,10 +232,11 @@ class EngineClient extends ChangeNotifier {
 
   void setProfile(String name) => _send({'cmd': 'set_profile', 'name': name});
 
-  /// Profile used while [app] plays; '' falls back to the default profile.
-  void setAppProfile(String app, String profile) => _send({'cmd': 'set_app_profile', 'app': app, 'profile': profile});
+  /// Sound mode used while [app] plays (see [AppMode]).
+  void setAppMode(String app, String mode) => _send({'cmd': 'set_app_mode', 'app': app, 'mode': mode});
 
-  void setDefaultProfile(String profile) => _send({'cmd': 'set_default_profile', 'profile': profile});
+  /// Copy Razer THX's current settings and app modes into openTHX.
+  void importRazer() => _send({'cmd': 'import_razer'});
 
   bool restartingThx = false;
 

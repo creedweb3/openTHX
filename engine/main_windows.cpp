@@ -285,41 +285,78 @@ struct State {
     openthx::Blob stream, device, comm;
     // Set by the control server, applied by the audio loop.
     std::string pending_profile;
-    bool pending_blobs = false;
+    bool pending_blobs = false, pending_import = false;
     openthx::Blob next_stream, next_device, next_comm;
     std::string next_name;
-    // Per-app profiles, as in Razer's app list: the profile used while an app
-    // plays, else default_profile. Saved in <profiles>/apps.txt.
-    std::map<std::string, std::string> app_profiles;
-    std::string default_profile;
+    // Per-app sound modes, as in Razer's app list: "stereo", "spatial", or a
+    // game's "IMM" (Environmental) / "COM" (Competitive). Apps without one use
+    // "spatial", Razer's default. Saved in <profiles>/apps.txt.
+    std::map<std::string, std::string> app_modes;
+    struct Game {
+        std::string name, imm, com;  // preset names; empty when the game lacks that mode
+    };
+    std::map<std::string, Game> games;    // Razer's table, by exact executable name
     std::vector<std::string> known_apps;  // Razer's app list plus apps seen on the cable
-    std::string auto_app;                 // app whose profile was last applied
-    bool auto_dirty = true;               // re-apply after an assignment changes
+    std::string auto_app;                 // app whose mode was last applied
+    bool auto_dirty = true;               // re-apply after a mode changes
+    unsigned settings_version = 0;        // bumped when the settings in use are replaced
 };
 
-// apps.txt: one "app.exe=profile" per line; "*=profile" is the default.
-void load_app_profiles(State &st) {
-    FILE *f = fopen((st.profiles_dir + "\\apps.txt").c_str(), "r");
-    if (!f) return;
-    char line[512];
+std::vector<std::string> read_lines(const std::string &path) {
+    std::vector<std::string> lines;
+    FILE *f = fopen(path.c_str(), "r");
+    if (!f) return lines;
+    char line[1024];
     while (fgets(line, sizeof(line), f)) {
         std::string l = line;
         while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
-        size_t eq = l.find('=');
-        if (eq == std::string::npos) continue;
-        std::string app = l.substr(0, eq), profile = l.substr(eq + 1);
-        if (app == "*") st.default_profile = profile;
-        else st.app_profiles[app] = profile;
+        if (!l.empty()) lines.push_back(l);
     }
+    fclose(f);
+    return lines;
+}
+
+// apps.txt: one "app.exe=mode" per line.
+void load_app_modes(State &st) {
+    for (auto &l : read_lines(st.profiles_dir + "\\apps.txt")) {
+        size_t eq = l.find('=');
+        if (eq != std::string::npos) st.app_modes[l.substr(0, eq)] = l.substr(eq + 1);
+    }
+}
+
+void save_app_modes(const State &st) {
+    FILE *f = fopen((st.profiles_dir + "\\apps.txt").c_str(), "w");
+    if (!f) return;
+    for (auto &[app, mode] : st.app_modes) fprintf(f, "%s=%s\n", app.c_str(), mode.c_str());
     fclose(f);
 }
 
-void save_app_profiles(const State &st) {
-    FILE *f = fopen((st.profiles_dir + "\\apps.txt").c_str(), "w");
-    if (!f) return;
-    if (!st.default_profile.empty()) fprintf(f, "*=%s\n", st.default_profile.c_str());
-    for (auto &[app, profile] : st.app_profiles) fprintf(f, "%s=%s\n", app.c_str(), profile.c_str());
-    fclose(f);
+// games.txt (from tools/extract_thx_presets.py): "exe|game|IMM preset|COM preset".
+void load_games(State &st) {
+    for (auto &l : read_lines(st.profiles_dir + "\\games.txt")) {
+        size_t a = l.find('|'), b = l.find('|', a + 1), c = l.find('|', b + 1);
+        if (c == std::string::npos) continue;
+        st.games[l.substr(0, a)] = {l.substr(a + 1, b - a - 1), l.substr(b + 1, c - b - 1), l.substr(c + 1)};
+    }
+}
+
+// Razer offers a game's modes only for its exact executable name.
+std::string effective_mode(const State &st, const std::string &app) {
+    auto it = st.app_modes.find(app);
+    std::string mode = it == st.app_modes.end() ? "spatial" : it->second;
+    auto g = st.games.find(app);
+    if ((mode == "IMM" || mode == "COM") &&
+        (g == st.games.end() || (mode == "IMM" ? g->second.imm : g->second.com).empty()))
+        mode = "spatial";
+    return mode;
+}
+
+std::string mode_title(const State &st, const std::string &app, const std::string &mode) {
+    if (mode == "stereo") return "Stereo";
+    if (mode == "spatial") return "THX Spatial Audio";
+    auto g = st.games.find(app);
+    std::string game = g == st.games.end() ? app : g->second.name;
+    return game + (mode == "IMM" ? " - THX Environmental Mode" : " - THX Competitive Mode");
 }
 
 void add_known_app(State &st, const std::string &app) {
@@ -381,7 +418,7 @@ std::vector<std::string> list_profiles(const std::string &dir) {
     do {
         std::string n = fd.cFileName;
         n = n.substr(0, n.size() - 3);
-        if (n != "device" && n != "comm") names.push_back(n);
+        if (n != "device" && n != "comm" && n != "spatial") names.push_back(n);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
     std::sort(names.begin(), names.end());
@@ -453,6 +490,108 @@ std::vector<std::string> list_razer_apps() {
     }
     RegCloseKey(k);
     return apps;
+}
+
+// Raw bytes of each top-level protobuf field, keyed by field number.
+std::map<int, std::string> top_fields(const openthx::Blob &b) {
+    std::map<int, std::string> out;
+    size_t i = 0, n = valid_prefix(b);
+    while (i < n) {
+        size_t start = i;
+        uint64_t key = 0;
+        for (int shift = 0; i < n; shift += 7) {
+            key |= (uint64_t)(b[i] & 0x7F) << shift;
+            if (!(b[i++] & 0x80)) break;
+        }
+        size_t j = i;
+        uint64_t len = 0;
+        switch (key & 7) {
+        case 0: while (j < n && (b[j++] & 0x80)) {} break;
+        case 1: j += 8; break;
+        case 2:
+            for (int shift = 0; j < n; shift += 7) {
+                len |= (uint64_t)(b[j] & 0x7F) << shift;
+                if (!(b[j++] & 0x80)) break;
+            }
+            j += len;
+            break;
+        case 5: j += 4; break;
+        }
+        out[(int)(key >> 3)] += std::string(b.begin() + start, b.begin() + std::min(j, n));
+        i = j;
+    }
+    return out;
+}
+
+// What a Razer per-app blob sounds like, ignoring global_settings (field 8),
+// which the APO takes from the device settings.
+std::string sound_key(const openthx::Blob &b) {
+    auto f = top_fields(b);
+    return f[1] + "|" + f[2] + "|" + f[3] + "|" + f[4] + "|" + f[5];
+}
+
+bool write_file(const std::string &path, const openthx::Blob &b) {
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    fwrite(b.data(), 1, b.size(), f);
+    fclose(f);
+    return true;
+}
+
+// Copy Razer THX's settings into openTHX's own files, so openTHX no longer
+// reads them from Razer: device and comm settings, the "THX Spatial Audio"
+// settings (the blob most apps in that mode share), each game's stored
+// settings for the mode Razer has it in (apps\<exe>.<IMM|COM>.pb), and the
+// per-app modes for apps not yet set in openTHX.
+bool import_razer(State &st) {
+    openthx::Blob device = read_razer_blob(L"Devices", L"HP_22AD");
+    if (device.empty()) return false;
+    const std::string dir = st.profiles_dir;
+    write_file(dir + "\\device.pb", device);
+    openthx::Blob comm = read_razer_blob(L"Devices", L"COM_22AD");
+    if (!comm.empty()) write_file(dir + "\\comm.pb", comm);
+
+    std::map<std::string, openthx::Blob> blobs;
+    std::map<std::string, int> votes;
+    for (auto &app : list_razer_apps()) {
+        openthx::Blob b = read_razer_blob(L"Apps", widen(app));
+        if (b.empty()) continue;
+        blobs[app] = b;
+        if (top_fields(b)[1] == std::string("\x08\x01", 2)) votes[sound_key(b)]++;
+    }
+    std::string spatial_key;
+    int best = 0;
+    for (auto &[k, n] : votes)
+        if (n > best) best = n, spatial_key = k;
+    for (auto &[app, b] : blobs)
+        if (!spatial_key.empty() && sound_key(b) == spatial_key) {
+            write_file(dir + "\\spatial.pb", b);
+            break;
+        }
+
+    CreateDirectoryA((dir + "\\apps").c_str(), nullptr);
+    for (auto &[app, b] : blobs) {
+        std::string mode;
+        auto g = st.games.find(app);
+        if (top_fields(b)[1] != std::string("\x08\x01", 2)) {
+            mode = "stereo";
+        } else if (sound_key(b) == spatial_key || g == st.games.end()) {
+            mode = "spatial";
+        } else {
+            // A game in one of its modes; with both available, the one whose
+            // room (environment, field 3) matches the preset.
+            const auto &game = g->second;
+            mode = game.com.empty() ? "IMM" : game.imm.empty() ? "COM" : "";
+            if (mode.empty()) {
+                std::string env = top_fields(b)[3];
+                mode = top_fields(read_file(dir + "\\" + game.com + ".pb"))[3] == env ? "COM" : "IMM";
+            }
+            write_file(dir + "\\apps\\" + app + "." + mode + ".pb", b);
+        }
+        if (!st.app_modes.count(app)) st.app_modes[app] = mode;
+    }
+    save_app_modes(st);
+    return true;
 }
 
 void update_mode_from_default(IMMDeviceEnumerator *en, State &st) {
@@ -613,15 +752,19 @@ std::string status_json(State &st) {
     std::string profiles, apps;
     for (auto &p : st.profiles) profiles += (profiles.empty() ? "\"" : ",\"") + json_escape(p) + "\"";
     for (auto &a : st.known_apps) {
-        auto it = st.app_profiles.find(a);
-        apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"profile\":\"" +
-                json_escape(it == st.app_profiles.end() ? "" : it->second) + "\"}";
+        auto g = st.games.find(a);
+        std::string modes = "\"stereo\",\"spatial\"";
+        if (g != st.games.end() && !g->second.imm.empty()) modes += ",\"IMM\"";
+        if (g != st.games.end() && !g->second.com.empty()) modes += ",\"COM\"";
+        apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"mode\":\"" +
+                effective_mode(st, a) + "\",\"game\":\"" + json_escape(g == st.games.end() ? "" : g->second.name) +
+                "\",\"modes\":[" + modes + "]}";
     }
     return "{\"type\":\"status\",\"profile\":\"" + json_escape(st.profile) + "\",\"mode\":\"" + st.mode +
            "\",\"thx_available\":" + (st.thx_available ? "true" : "false") + ",\"input\":\"" + json_escape(st.input_name) +
            "\",\"output\":\"" + json_escape(st.output_name) + "\",\"default_output\":\"" + json_escape(st.default_output) +
            "\",\"app_name\":\"" + json_escape(st.app_name) +
-           "\",\"default_profile\":\"" + json_escape(st.default_profile) + "\",\"apps\":[" + apps +
+           "\",\"settings_version\":" + std::to_string(st.settings_version) + ",\"apps\":[" + apps +
            "],\"profiles\":[" + profiles + "]," + nums + "}\n";
 }
 
@@ -631,8 +774,8 @@ std::string status_json(State &st) {
 //   {"cmd":"set_mode","mode":"openthx"|"thx"|"bypass"}
 //   {"cmd":"get_settings"}  -> {"type":"settings","profile":..,"stream":b64,"device":b64}
 //   {"cmd":"set_settings","stream":b64,"device":b64[,"name":..]}  edited settings
-//   {"cmd":"set_app_profile","app":"TIDALPlayer.exe","profile":..}  "" = default
-//   {"cmd":"set_default_profile","profile":..}
+//   {"cmd":"set_app_mode","app":"RDR2.exe","mode":"stereo"|"spatial"|"IMM"|"COM"}
+//   {"cmd":"import_razer"}  copy Razer THX's settings and app modes into openTHX
 void control_server(State &st, int port, std::atomic<bool> &quit) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // for set_default_output
     WSADATA wsa;
@@ -700,17 +843,14 @@ void control_server(State &st, int port, std::atomic<bool> &quit) {
                         std::string name = json_get(msg, "name");
                         st.next_name = name.empty() ? st.profile : name;
                         st.pending_blobs = !st.next_stream.empty();
-                    } else if (cmd == "set_app_profile") {
-                        std::string app = json_get(msg, "app"), profile = json_get(msg, "profile");
-                        if (profile.empty()) st.app_profiles.erase(app);
-                        else st.app_profiles[app] = profile;
+                    } else if (cmd == "set_app_mode") {
+                        std::string app = json_get(msg, "app");
+                        st.app_modes[app] = json_get(msg, "mode");
                         add_known_app(st, app);
-                        save_app_profiles(st);
+                        save_app_modes(st);
                         st.auto_dirty = true;
-                    } else if (cmd == "set_default_profile") {
-                        st.default_profile = json_get(msg, "profile");
-                        save_app_profiles(st);
-                        st.auto_dirty = true;
+                    } else if (cmd == "import_razer") {
+                        st.pending_import = true;
                     } else if (cmd == "quit") quit = true;
                 }
                 if (!reply.empty() && send(c, reply.data(), (int)reply.size(), 0) <= 0) break;
@@ -751,15 +891,39 @@ int main(int argc, char **argv) {
     st.profiles_dir = profiles_dir;
     st.profiles = list_profiles(profiles_dir);
     st.profiles.insert(st.profiles.begin(), {kRazerDevice, kRazerLive});
-    load_app_profiles(st);
-    if (st.default_profile.empty()) st.default_profile = kRazerDevice;
-    if (!profile_given) profile = st.default_profile;
-    for (auto &a : list_razer_apps()) add_known_app(st, a);
-    for (auto &[a, p] : st.app_profiles) add_known_app(st, a);
-    st.profile = profile;
+    load_games(st);
+    load_app_modes(st);
+    // First run: take over Razer THX's settings once; afterwards openTHX uses
+    // only its own files.
+    if (read_file(profiles_dir + "\\spatial.pb").empty() && import_razer(st))
+        fprintf(stderr, "openthx: imported Razer THX settings\n");
+    for (auto &[a, m] : st.app_modes) add_known_app(st, a);
     auto profile_path = [&](const std::string &name) { return profiles_dir + "\\" + name + ".pb"; };
-    openthx::Blob stream = read_file(profile_path(profile)), device = read_file(profile_path("device")),
-                  comm = read_file(profile_path("comm"));
+    // The stream settings for an app in a mode, and the file they are kept in
+    // (empty for stereo, which uses the device settings).
+    auto mode_settings = [&](const std::string &app, const std::string &mode, const openthx::Blob &device,
+                             std::string &path) {
+        path.clear();
+        if (mode == "stereo") return device;
+        if (mode == "spatial") path = profile_path("spatial");
+        else {
+            path = profiles_dir + "\\apps\\" + app + "." + mode + ".pb";
+            if (read_file(path).empty()) {
+                const auto &g = st.games[app];
+                path = profile_path(mode == "IMM" ? g.imm : g.com);
+            }
+        }
+        return read_file(path);
+    };
+    std::string stream_path;  // where edits to the stream settings are saved
+    openthx::Blob device = read_file(profile_path("device")), comm = read_file(profile_path("comm")), stream;
+    if (!profile_given) {
+        stream = mode_settings("", "spatial", device, stream_path);
+        profile = mode_title(st, "", "spatial");
+    } else {
+        stream = read_file(profile_path(profile));
+    }
+    st.profile = profile;
     // Razer THX's current settings for `app` (its per-app blob; an app without
     // one gets the device settings, which is what the renderer starts with).
     // Returns false when THX's settings cannot be read.
@@ -885,9 +1049,7 @@ int main(int argc, char **argv) {
                 st.auto_app = st.app_name;
                 st.auto_dirty = false;
                 add_known_app(st, st.app_name);
-                auto it = st.app_profiles.find(st.app_name);
-                const std::string &want = it != st.app_profiles.end() ? it->second : st.default_profile;
-                if (want != st.profile) st.pending_profile = want;
+                if (!st.app_name.empty()) st.pending_profile = "mode:" + effective_mode(st, st.app_name);
             }
         }
         if (GetTickCount64() - last_default_check > 500) {  // headphone volume, for the level display
@@ -933,12 +1095,13 @@ int main(int argc, char **argv) {
         if (FAILED(hr)) cap.lost = true;
 
         std::string mode, change, blob_name;
-        bool blobs = false;
+        bool blobs = false, import = false;
         openthx::Blob next_stream, next_device, next_comm;
         {
             std::lock_guard<std::mutex> g(st.lock);
             mode = st.mode;
             change.swap(st.pending_profile);
+            std::swap(import, st.pending_import);
             if (st.pending_blobs) {
                 blobs = true;
                 st.pending_blobs = false;
@@ -948,7 +1111,41 @@ int main(int argc, char **argv) {
                 blob_name = st.next_name;
             }
         }
+        if (import) {
+            std::lock_guard<std::mutex> g(st.lock);
+            if (import_razer(st)) {
+                for (auto &[a, m] : st.app_modes) add_known_app(st, a);
+                st.auto_dirty = true;
+                st.settings_version++;
+                fprintf(stderr, "openthx: imported Razer THX settings\n");
+            }
+        }
+        if (change.rfind("mode:", 0) == 0) {  // an app's mode (see set_app_mode)
+            std::string app;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                app = st.app_name;
+            }
+            std::string m = change.substr(5), path;
+            device = read_file(profile_path("device"));
+            comm = read_file(profile_path("comm"));
+            openthx::Blob s = mode_settings(app, m, device, path);
+            if (!s.empty()) {
+                stream = s;
+                stream_path = path;
+                thx.set_settings(stream, device, comm);
+                std::lock_guard<std::mutex> g(st.lock);
+                st.profile = mode_title(st, app, m);
+                st.settings_version++;
+                st.stream = stream;
+                st.device = device;
+                st.comm = comm;
+                fprintf(stderr, "openthx: %s: %s\n", app.c_str(), st.profile.c_str());
+            }
+            change.clear();
+        }
         if (change == kRazerLive || change == kRazerDevice) {
+            stream_path.clear();
             std::lock_guard<std::mutex> g(st.lock);
             st.profile = change;
             last_razer_check = 0;  // sync on the next check
@@ -958,6 +1155,7 @@ int main(int argc, char **argv) {
             openthx::Blob s = read_file(profile_path(change));
             if (!s.empty()) {
                 stream = s;
+                stream_path = profile_path(change);
                 thx.set_settings(stream, device, comm);
                 std::lock_guard<std::mutex> g(st.lock);
                 st.profile = change;
@@ -970,6 +1168,9 @@ int main(int argc, char **argv) {
             if (!next_device.empty()) device = next_device;
             if (!next_comm.empty()) comm = next_comm;
             thx.set_settings(stream, device, comm);
+            // openTHX owns its settings: keep the edits.
+            if (!next_device.empty()) write_file(profile_path("device"), device);
+            if (!stream_path.empty() && stream != device) write_file(stream_path, stream);
             std::lock_guard<std::mutex> g(st.lock);
             st.profile = blob_name;
             st.stream = stream;

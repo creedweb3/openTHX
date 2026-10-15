@@ -45,6 +45,24 @@ def eq_presets(js):
     return presets
 
 
+GAME_MAP = re.compile(r'_o=\{((?:"[^"]+":\{[^}]*\},?)+)\}')
+GAME_ENTRY = re.compile(r'"([^"]+)":\{([^}]*)\}')
+
+
+def game_table(js):
+    """The THX app's game list: executable name -> (game name, IMM preset, COM preset).
+
+    The app matches a stream's executable file name against these keys
+    exactly (case-sensitive) to offer the game's modes.
+    """
+    m = GAME_MAP.search(js)
+    games = {}
+    for exe, body in GAME_ENTRY.findall(m.group(1)) if m else []:
+        f = dict(re.findall(r'(\w+):"([^"]*)"', body))
+        games[exe] = (f.get("name", exe), f.get("IMM", ""), f.get("COM", ""))
+    return games
+
+
 def main():
     js = Path(sys.argv[1]).read_text(encoding="utf-8")
     out = Path(__file__).resolve().parent.parent / "research" / "presets"
@@ -53,6 +71,11 @@ def main():
     (out / "eq_presets.json").write_text(json.dumps(eqs, indent=2))
     for p in eqs:
         print(f"EQ {p['name']:8} {p['eq_db']}")
+    games = game_table(js)
+    # exe|game name|IMM preset|COM preset, read by the openTHX engine.
+    lines = [f"{e}|{n}|{i}|{c}\n" for e, (n, i, c) in games.items()]
+    (out / "games.txt").write_text("".join(lines), encoding="utf-8")
+    print(f"{len(games)} game executables")
     Settings = settings_class()
     for m in PRESET.finditer(js):
         name, size = m.group(1), int(m.group(3))
