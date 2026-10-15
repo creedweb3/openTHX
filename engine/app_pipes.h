@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -110,9 +111,17 @@ inline IAudioClient *open_process_loopback(DWORD pid, int channels, HANDLE event
 struct AppSession {
     DWORD pid = 0;
     std::string exe;
-    float volume = 1;  // the app's own volume (0 when muted)
+    float volume = 1;        // the app's own volume (0 when muted)
+    float capture_gain = 1;  // what Windows applies before capture: volume times the channel volumes
     bool active = false;
 };
+
+// Windows applies an app's volume as fl32(x * gain), and limits the cable's
+// mix above about 0.985 of full scale; real THX sees the app's audio before
+// both. Setting the session's channel volumes (hidden from the app's own
+// slider) to exactly 0.5 keeps the capture below the limiter and makes the
+// scaling exact (powers of two), so the engine can undo it bit for bit.
+constexpr float kChannelHeadroom = 0.5f;
 
 inline std::string process_exe(DWORD pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -144,6 +153,7 @@ inline std::vector<AppSession> list_sessions(IAudioSessionManager2 *manager) {
         if (FAILED(list->GetSession(i, &ctl))) continue;
         IAudioSessionControl2 *ctl2 = nullptr;
         ISimpleAudioVolume *vol = nullptr;
+        IChannelAudioVolume *chan = nullptr;
         AudioSessionState state = AudioSessionStateInactive;
         DWORD pid = 0;
         if (SUCCEEDED(ctl->QueryInterface(__uuidof(IAudioSessionControl2), (void **)&ctl2)) && ctl2->IsSystemSoundsSession() != S_OK &&
@@ -153,11 +163,38 @@ inline std::vector<AppSession> list_sessions(IAudioSessionManager2 *manager) {
             BOOL mute = FALSE;
             vol->GetMasterVolume(&v);
             vol->GetMute(&mute);
+            float channel = 1;
+            if (SUCCEEDED(ctl->QueryInterface(__uuidof(IChannelAudioVolume), (void **)&chan))) {
+                UINT32 n = 0;
+                chan->GetChannelCount(&n);
+                bool all = n > 0;
+                for (UINT32 c = 0; c < n && all; c++) {
+                    float cv = 1;
+                    chan->GetChannelVolume(c, &cv);
+                    all = cv == kChannelHeadroom;
+                }
+                if (!all && n > 0 && n <= 16) {
+                    float levels[16];
+                    std::fill(levels, levels + n, kChannelHeadroom);
+                    HRESULT hr = chan->SetAllVolumes(n, levels, nullptr);
+                    float back = -1;
+                    chan->GetChannelVolume(0, &back);
+                    if (getenv("OPENTHX_DEBUG"))
+                        fprintf(stderr, "openthx: pid %lu: %u channels set to 0.5: hr 0x%08lx, reads back %.9g\n", (unsigned long)pid, n,
+                                (unsigned long)hr, back);
+                    all = SUCCEEDED(hr);
+                }
+                if (all) channel = kChannelHeadroom;
+            }
             AppSession &s = by_pid[pid];
             s.pid = pid;
             s.volume = mute ? 0.0f : v;
+            // Measured: process loopback applies the channel volumes twice
+            // (0.5 gives x0.25) and the master volume once.
+            s.capture_gain = s.volume * channel * channel;
             s.active = s.active || state == AudioSessionStateActive;
         }
+        if (chan) chan->Release();
         if (vol) vol->Release();
         if (ctl2) ctl2->Release();
         ctl->Release();
@@ -195,6 +232,7 @@ struct AppPipe {
     ThxApo thx;
     std::string stream_path;  // file holding this app's stream settings ("" for stereo)
     float volume = 1, gain = 1;  // app volume now, and as applied to the previous block
+    float capture_gain = 1;      // gain Windows applied before capture, undone before THX
     ULONGLONG last_data = 0;
     bool failed = false;
     FILE *dump_in = nullptr, *dump_out = nullptr;  // OPENTHX_DUMP debugging

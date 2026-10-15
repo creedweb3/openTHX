@@ -1114,6 +1114,7 @@ int main(int argc, char **argv) {
         p->pid = a.pid;
         p->exe = a.exe;
         p->volume = p->gain = a.volume;
+        p->capture_gain = a.capture_gain;
         p->client = openthx::open_process_loopback(a.pid, channels, p->event);
         if (!p->client || FAILED(p->client->GetService(__uuidof(IAudioCaptureClient), (void **)&p->capture))) {
             fprintf(stderr, "openthx: cannot capture %s (pid %lu)\n", a.exe.c_str(), (unsigned long)a.pid);
@@ -1177,6 +1178,7 @@ int main(int argc, char **argv) {
                 auto it = std::find_if(pipes.begin(), pipes.end(), [&](auto &p) { return p->pid == a.pid; });
                 if (it != pipes.end()) {
                     (*it)->volume = a.volume;
+                    (*it)->capture_gain = a.capture_gain;
                     continue;
                 }
                 // Never capture ourselves: that is openTHX's own output.
@@ -1348,14 +1350,16 @@ int main(int argc, char **argv) {
                 memcpy(block_in.data(), p->fifo.data(), need * sizeof(float));
                 p->fifo.erase(p->fifo.begin(), p->fifo.begin() + need);
                 for (float v : block_in) block_peak = std::max(block_peak, fabsf(v));
-                // Bypass: the front pair as the app played it.
+                // Bypass: the front pair as the app played it (at its own
+                // volume, without the capture headroom).
+                const float to_app = p->capture_gain > 1e-6f ? p->volume / p->capture_gain : 0.0f;
                 for (int f = 0; f < kBlock; f++)
-                    for (int c = 0; c < 2; c++) raw[f * 2 + c] += block_in[f * channels + std::min(c, channels - 1)];
+                    for (int c = 0; c < 2; c++) raw[f * 2 + c] += block_in[f * channels + std::min(c, channels - 1)] * to_app;
                 // Windows applies an app's volume after THX: undo it on the
                 // capture (which has it), run THX, apply it again.
                 float app = p->volume;
-                if (app > 1e-6f)
-                    for (float &v : block_in) v /= app;
+                if (p->capture_gain > 1e-6f)
+                    for (float &v : block_in) v /= p->capture_gain;
                 p->thx.process(block_in.data(), block_out.data());
                 if (dump_dir) {  // debugging: each app's THX input and output, block by block
                     if (!p->dump_in) {

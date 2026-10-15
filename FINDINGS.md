@@ -207,3 +207,21 @@ compares loopback recordings of the headphones; offline renders with
 - Windows' audio engine limits the headphone mix near full scale (THX
   output peaks at 1.0 are recorded at 0.986); real THX goes through the
   same limiter, so comparisons must use recordings of both paths.
+
+### Headroom and the full test matrix
+
+- Windows limits the cable's mix (and so the capture) above about 0.985
+  of full scale; real THX sees app audio before that limiter.
+- The engine sets each cable session's channel volumes (not the app's own
+  slider) to exactly 0.5. The cable then receives x0.5, and process
+  loopback, which applies channel volumes twice and the master volume once,
+  delivers x0.25 times the master volume: exact powers of two, far below
+  the limiter. The engine divides by that before THX and re-applies only
+  the app's master volume after it, as Windows does for real THX.
+- tools/ab_matrix.py, app in Stereo mode at 100 % app volume, real THX vs
+  openTHX recorded on the headphones: every sample equal for loud pink
+  noise with peaks of +4 dBFS, quiet music-like tones at -40 dBFS, drum
+  transients, mono, true 7.1 (8-channel stream), silence longer than
+  THX's 5 s reset, a 44.1 kHz source and 60 s of continuous noise.
+- openTHX's fade-in after a switch to openTHX is the one intended
+  difference (first 0.3 s after switching).
