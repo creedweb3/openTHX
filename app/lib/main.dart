@@ -519,6 +519,19 @@ class AudioPage extends StatelessWidget {
             ),
           ),
         ),
+        if (Platform.isWindows && st.cableChannels > 0 && st.cableChannels < 8) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: block(color: Palette.rose, shadow: 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('The cable is set to ${st.cableChannels} channels, so games send openTHX stereo instead of 7.1.',
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              BrutalButton(label: 'SET UP 7.1', color: Palette.yellow, onPressed: () => engine.setUpCable71()),
+            ]),
+          ),
+        ],
         const SizedBox(height: 18),
         const Text('Modes', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
         const SizedBox(height: 8),

@@ -27,6 +27,7 @@ class EngineStatus {
     this.apps = const [],
     this.settingsVersion = 0,
     this.testChannel = -1,
+    this.cableChannels = 0,
     this.outputs = const [],
   });
 
@@ -61,6 +62,7 @@ class EngineStatus {
         ],
         settingsVersion: j['settings_version'] as int? ?? 0,
         testChannel: j['test_channel'] as int? ?? -1,
+        cableChannels: j['cable_channels'] as int? ?? 0,
         outputs: (j['outputs'] as List?)?.cast<String>() ?? const [],
       );
 
@@ -98,6 +100,9 @@ class EngineStatus {
 
   /// Speaker playing a test sound now (THX channel order), or -1.
   final int testChannel;
+
+  /// Channels of the VB-Cable (8 when set up for 7.1 games).
+  final int cableChannels;
 
   /// Devices openTHX can play to.
   final List<String> outputs;
@@ -325,6 +330,18 @@ class EngineClient extends ChangeNotifier {
     } else {
       await Process.run('reg', ['delete', _runKey, '/v', 'openTHX', '/f']);
     }
+  }
+
+  /// Set VB-Cable to 7.1 (8 channels, 24-bit, 7.1 speakers) with
+  /// host/cable_channels.exe, then restart the engine on it. No admin needed.
+  Future<String?> setUpCable71() async {
+    final root = _findRoot();
+    if (root == null || !Platform.isWindows) return 'openTHX files not found';
+    final tool = '$root\\host\\cable_channels.exe';
+    if (!File(tool).existsSync()) return 'host\\cable_channels.exe is missing';
+    final r = await Process.run(tool, ['8', '24']);
+    await _restartEngine();
+    return r.exitCode == 0 ? null : 'Windows did not accept the 7.1 format (exit ${r.exitCode})';
   }
 
   /// Play to another device: saved for next time, and the engine restarts on it.

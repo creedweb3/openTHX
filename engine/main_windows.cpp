@@ -269,6 +269,7 @@ struct State {
     std::string profiles_dir, profile, input_name, output_name, thx_name;
     std::vector<std::string> profiles;
     std::vector<std::string> outputs;  // devices openTHX can play to (not the cable or THX's own)
+    int cable_channels = 0;            // the cable's channel count (8 = 7.1, so games send surround)
     // Derived from Windows' default output: "openthx" or "bypass" when it is the
     // cable, "thx" when it is THX Spatial, "other" for anything else.
     std::string mode = "openthx";
@@ -900,7 +901,8 @@ std::string status_json(State &st) {
     }
     return "{\"type\":\"status\",\"profile\":\"" + json_escape(st.profile) + "\",\"mode\":\"" + st.mode +
            "\",\"thx_available\":" + (st.thx_available ? "true" : "false") + ",\"input\":\"" + json_escape(st.input_name) +
-           "\",\"output\":\"" + json_escape(st.output_name) + "\",\"outputs\":[" + outputs +
+           "\",\"output\":\"" + json_escape(st.output_name) + "\",\"cable_channels\":" + std::to_string(st.cable_channels) +
+           ",\"outputs\":[" + outputs +
            "],\"default_output\":\"" + json_escape(st.default_output) +
            "\",\"app_name\":\"" + json_escape(st.app_name) +
            "\",\"settings_version\":" + std::to_string(st.settings_version) + ",\"test_channel\":" + std::to_string(st.test_channel) + ",\"apps\":[" + apps +
@@ -1183,6 +1185,7 @@ int main(int argc, char **argv) {
             CoTaskMemFree(mix);
         }
         if (probe) probe->Release();
+        st.cable_channels = channels;
     }
 
     Stream ren;
