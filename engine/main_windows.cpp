@@ -302,6 +302,8 @@ struct State {
     };
     std::map<std::string, Game> games;    // Razer's table, by exact executable name
     std::vector<std::string> known_apps;  // Razer's app list plus apps seen on the cable
+    std::map<std::string, std::string> app_titles;  // program descriptions of apps seen
+    std::vector<std::string> active_apps;           // apps with a capture now
     std::string auto_app;                 // app whose mode was last applied
     bool auto_dirty = true;               // re-apply after a mode changes
     unsigned settings_version = 0;        // bumped when the settings in use are replaced
@@ -347,6 +349,9 @@ void load_games(State &st) {
 
 // Razer offers a game's modes only for its exact executable name.
 std::string effective_mode(const State &st, const std::string &app) {
+    // Razer applies VALORANT's choice to its Riot client stream as well.
+    if (app == "RiotClientServices.exe" && st.app_modes.count("VALORANT-Win64-Shipping.exe"))
+        return effective_mode(st, "VALORANT-Win64-Shipping.exe");
     auto it = st.app_modes.find(app);
     std::string mode = it == st.app_modes.end() ? "spatial" : it->second;
     auto g = st.games.find(app);
@@ -858,12 +863,38 @@ std::string status_json(State &st) {
     std::string profiles, apps, outputs;
     for (auto &o : st.outputs) outputs += (outputs.empty() ? "\"" : ",\"") + json_escape(o) + "\"";
     for (auto &p : st.profiles) profiles += (profiles.empty() ? "\"" : ",\"") + json_escape(p) + "\"";
+    // Razer's list: system streams hidden, display-name overrides, active
+    // apps first then by name, at most 50.
+    static const char *const hidden[] = {"Shell", "Bootstrapper", "Service", "Razer Synapse 3", "Razer AppEngine",
+                                         "Windows Audio Device Graph Isolation", "ChromaVisualizer", "Riot Client"};
+    static const std::map<std::string, std::string> renamed = {
+        {"DOOMEternalx64vk.exe", "DOOM Eternal"}, {"re3.exe", "Resident Evil 3"}, {"ShooterGame.exe", "Ark: Survival Evolved"}};
+    struct Row {
+        std::string exe, title;
+        bool active;
+    };
+    std::vector<Row> rows;
     for (auto &a : st.known_apps) {
+        auto t = st.app_titles.find(a);
+        std::string title = t != st.app_titles.end() && !t->second.empty() ? t->second : a.substr(0, a.rfind(".exe") == a.size() - 4 ? a.size() - 4 : a.size());
+        if (renamed.count(a)) title = renamed.at(a);
+        bool skip = false;
+        for (const char *h : hidden) skip = skip || title.find(h) != std::string::npos || a.find(h) != std::string::npos;
+        if (!skip) rows.push_back({a, title, std::find(st.active_apps.begin(), st.active_apps.end(), a) != st.active_apps.end()});
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) {
+        if (x.active != y.active) return x.active;
+        return _stricmp(x.title.c_str(), y.title.c_str()) < 0;
+    });
+    if (rows.size() > 50) rows.resize(50);
+    for (auto &row : rows) {
+        const std::string &a = row.exe;
         auto g = st.games.find(a);
         std::string modes = "\"stereo\",\"spatial\"";
         if (g != st.games.end() && !g->second.imm.empty()) modes += ",\"IMM\"";
         if (g != st.games.end() && !g->second.com.empty()) modes += ",\"COM\"";
-        apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"mode\":\"" +
+        apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"title\":\"" +
+                json_escape(row.title) + "\",\"active\":" + (row.active ? "true" : "false") + ",\"mode\":\"" +
                 effective_mode(st, a) + "\",\"game\":\"" + json_escape(g == st.games.end() ? "" : g->second.name) +
                 "\",\"modes\":[" + modes + "]}";
     }
@@ -886,6 +917,7 @@ std::string status_json(State &st) {
 //   {"cmd":"import_razer"}  copy Razer THX's settings and app modes into openTHX
 //   {"cmd":"test"[,"channel":n]}  test sound on speaker n, or all speakers in Razer's order
 //   {"cmd":"test_stop"}
+//   {"cmd":"remove_app","app":"x.exe"}  forget an app that is not playing
 void control_server(State &st, int port, std::atomic<bool> &quit) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // for set_default_output
     WSADATA wsa;
@@ -962,6 +994,13 @@ void control_server(State &st, int port, std::atomic<bool> &quit) {
                         add_known_app(st, app);
                         save_app_modes(st);
                         st.auto_dirty = true;
+                    } else if (cmd == "remove_app") {  // forget an app (Razer's close icon on inactive apps)
+                        std::string app = json_get(msg, "app");
+                        if (std::find(st.active_apps.begin(), st.active_apps.end(), app) == st.active_apps.end()) {
+                            st.app_modes.erase(app);
+                            st.known_apps.erase(std::remove(st.known_apps.begin(), st.known_apps.end(), app), st.known_apps.end());
+                            save_app_modes(st);
+                        }
                     } else if (cmd == "import_razer") {
                         st.pending_import = true;
                     } else if (cmd == "test") {
@@ -1315,6 +1354,7 @@ int main(int argc, char **argv) {
                 if (!start_pipe(a)) failed_pids[a.pid] = GetTickCount64();
                 std::lock_guard<std::mutex> g(st.lock);
                 add_known_app(st, a.exe);
+                if (!a.title.empty()) st.app_titles[a.exe] = a.title;
             }
             pipes.erase(std::remove_if(pipes.begin(), pipes.end(),
                                        [&](auto &p) {
@@ -1333,6 +1373,9 @@ int main(int argc, char **argv) {
             bool dirty;
             {
                 std::lock_guard<std::mutex> g(st.lock);
+                st.active_apps.clear();
+                for (auto &p : pipes)
+                    if (p.get() != test_pipe) st.active_apps.push_back(p->exe);
                 dirty = st.auto_dirty;
                 st.auto_dirty = false;
             }

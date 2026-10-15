@@ -110,7 +110,7 @@ inline IAudioClient *open_process_loopback(DWORD pid, int channels, HANDLE event
 // An app with audio sessions on the cable.
 struct AppSession {
     DWORD pid = 0;
-    std::string exe;
+    std::string exe, title;  // title: the program's own description, as Razer's list shows
     float volume = 1;        // the app's own volume (0 when muted)
     float capture_gain = 1;  // what Windows applies before capture: volume times the channel volumes
     bool active = false;
@@ -122,6 +122,40 @@ struct AppSession {
 // slider) to exactly 0.5 keeps the capture below the limiter and makes the
 // scaling exact (powers of two), so the engine can undo it bit for bit.
 constexpr float kChannelHeadroom = 0.5f;
+
+inline std::string narrow_utf8(const wchar_t *w) {
+    int len = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    std::string out(len > 0 ? len - 1 : 0, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), len, nullptr, nullptr);
+    return out;
+}
+
+// The FileDescription of a process's executable ("Brave Browser", "TIDAL").
+inline std::string process_title(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return "";
+    wchar_t path[MAX_PATH];
+    DWORD n = MAX_PATH;
+    std::string out;
+    if (QueryFullProcessImageNameW(h, 0, path, &n)) {
+        DWORD ignored = 0, size = GetFileVersionInfoSizeW(path, &ignored);
+        std::vector<BYTE> info(size);
+        struct Translation {
+            WORD language, codepage;
+        } *tr = nullptr;
+        UINT len = 0;
+        if (size && GetFileVersionInfoW(path, 0, size, info.data()) &&
+            VerQueryValueW(info.data(), L"\\VarFileInfo\\Translation", (void **)&tr, &len) && len >= sizeof(Translation)) {
+            wchar_t key[64];
+            swprintf(key, 64, L"\\StringFileInfo\\%04x%04x\\FileDescription", tr->language, tr->codepage);
+            wchar_t *desc = nullptr;
+            if (VerQueryValueW(info.data(), key, (void **)&desc, &len) && desc && len > 1) out = narrow_utf8(desc);
+        }
+    }
+    CloseHandle(h);
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
 
 inline std::string process_exe(DWORD pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -203,6 +237,7 @@ inline std::vector<AppSession> list_sessions(IAudioSessionManager2 *manager) {
     std::vector<AppSession> out;
     for (auto &[pid, s] : by_pid) {
         s.exe = process_exe(pid);
+        s.title = process_title(pid);
         out.push_back(s);
     }
     return out;
