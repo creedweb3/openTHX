@@ -1,0 +1,8 @@
+# name | env | exe args (paths relative to the kit)
+spatial8|            |test_offline.exe in/stereo8.f32 8 OUT spatial.pb device.pb comm.pb
+device2 |            |test_offline.exe in/loud2.f32 2 OUT device.pb device.pb comm.pb
+surround|            |test_offline.exe in/surround8.f32 8 OUT spatial.pb device.pb comm.pb
+game_imm|            |test_offline.exe in/short2.f32 2 OUT rdr2_imm.pb device.pb comm.pb
+second  |OPENTHX_SECOND=1|test_offline.exe in/stereo8.f32 8 OUT spatial.pb device.pb comm.pb
+dsp_off |OPENTHX_DSP_OFF=1|test_offline.exe in/surround8.f32 8 OUT spatial.pb device.pb comm.pb
+paced   |OPENTHX_REALTIME=1|test_offline.exe in/short2.f32 2 OUT spatial.pb device.pb comm.pb

@@ -328,3 +328,17 @@ bit-exactness) - S1/S2; (2) unmixed full-level per-app input from PipeWire
 with Windows' channel layout - S5/S6, with the divide method as fallback;
 (3) real-time behaviour across the Wine boundary - S3/S4, with spin-polling or
 a winelib host as fallback.
+
+---
+
+## Result of spike S1 (2026-10-15): PASS
+
+Arch Linux in WSL2 on the same PC, `wine-11.19` from Arch multilib, fresh
+prefix, no overrides beyond `mscoree,mshtml=`. The unchanged Windows
+`test_offline.exe` with the user's `RZTHXHPAPO.dll` copied into the prefix's
+system32 produced **byte-identical output** to Windows (SHA-256) in all
+seven cases: spatial 8 ch, device-only loud stereo, 7.1, RDR2 game mode,
+second instance (rand-state fix), DSP off, real-time paced. Processing ran
+about 10x faster than real time per instance (17 s of audio in 1.6 s,
+spatial). Kit: `tools/wine_s1/` (cases and runner; inputs, DLL and Windows
+reference hashes are made locally, see FINDINGS).
