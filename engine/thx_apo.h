@@ -35,6 +35,10 @@ public:
 
     void stop();
 
+    // Off: THX copies (or downmixes) its input unprocessed, as it does when
+    // Razer's app switches THX off. Takes effect on THX's next settings check.
+    void set_enabled(bool on);
+
     bool verbose = false;
 
 private:

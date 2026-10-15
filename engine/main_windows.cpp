@@ -1100,6 +1100,9 @@ int main(int argc, char **argv) {
                std::string(s.begin(), s.end());
     };
     std::vector<std::unique_ptr<openthx::AppPipe>> pipes;
+    // Stereo (bypass) mode switches THX's DSP off, so THX copies stereo and
+    // downmixes surround itself, as when Razer's app turns THX off.
+    bool thx_on = true;
     auto apply_settings = [&](openthx::AppPipe &p) {
         openthx::Blob s;
         std::string path, key;
@@ -1127,6 +1130,7 @@ int main(int argc, char **argv) {
         p->thx.verbose = verbose;
         if (!p->thx.load(dll.c_str())) return false;
         p->thx.set_settings(s, device, comm);
+        p->thx.set_enabled(thx_on);
         if (!p->thx.start(channels, kBlock)) {
             fprintf(stderr, "openthx: THX failed to start for %s\n", a.exe.c_str());
             return false;
@@ -1140,8 +1144,7 @@ int main(int argc, char **argv) {
     std::map<DWORD, ULONGLONG> failed_pids;  // do not retry a failing app every 50 ms
     const char *dump_dir = getenv("OPENTHX_DUMP");
 
-    std::vector<float> block_in((size_t)kBlock * channels), block_out((size_t)kBlock * 2), mix((size_t)kBlock * 2),
-        raw((size_t)kBlock * 2);
+    std::vector<float> block_in((size_t)kBlock * channels), block_out((size_t)kBlock * 2), mix((size_t)kBlock * 2);
     const size_t max_queue = (size_t)kBlock * 2 * 10;  // > 100 ms queued: the clocks drifted apart
     int exit_code = 0;
     HeadphoneMeter meter;
@@ -1152,8 +1155,9 @@ int main(int argc, char **argv) {
     // volume is known is not heard. Real THX has no fade; within a mode the
     // output is left untouched.
     const float fade_step = (float)kBlock / (0.3f * 48000.0f);
-    float fade = 0.0f;
-    std::string prev_mode;
+    float fade = 1.0f;
+    const bool fade_on_switch = !getenv("OPENTHX_NO_FADE");  // A/B tests compare the audio without it
+    std::string prev_mode;  // Windows' output at the last check; a switch to the cable fades in
     while (!quit) {
         if (ren.lost) {
             // Streams on a vanished device never recover; exit so the app
@@ -1170,6 +1174,15 @@ int main(int argc, char **argv) {
             last_app_check = GetTickCount64();
             app_volume.update(st);
             update_mode_from_default(en, st);
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                if (fade_on_switch && !prev_mode.empty() && st.mode != prev_mode && st.mode == "openthx") fade = 0.0f;  // switched to openTHX
+                prev_mode = st.mode;
+                if ((st.mode != "bypass") != thx_on) {
+                    thx_on = st.mode != "bypass";
+                    for (auto &p : pipes) p->thx.set_enabled(thx_on);
+                }
+            }
             // Follow the apps on the cable: a pipe per app playing, closed when
             // its session goes away or it has been silent for 10 s.
             auto list = openthx::list_sessions(sessions);
@@ -1340,26 +1353,18 @@ int main(int argc, char **argv) {
             }
             if (most < need || (waiting && most < need * 3)) break;
             produced = true;
-            if (mode != prev_mode && mode == "openthx") fade = 0.0f;  // switched to openTHX
-            prev_mode = mode;
             std::fill(mix.begin(), mix.end(), 0.0f);
-            std::fill(raw.begin(), raw.end(), 0.0f);
             float block_peak = 0;
             for (auto &p : pipes) {
                 if (p->fifo.size() < need) continue;
                 memcpy(block_in.data(), p->fifo.data(), need * sizeof(float));
                 p->fifo.erase(p->fifo.begin(), p->fifo.begin() + need);
-                for (float v : block_in) block_peak = std::max(block_peak, fabsf(v));
-                // Bypass: the front pair as the app played it (at its own
-                // volume, without the capture headroom).
-                const float to_app = p->capture_gain > 1e-6f ? p->volume / p->capture_gain : 0.0f;
-                for (int f = 0; f < kBlock; f++)
-                    for (int c = 0; c < 2; c++) raw[f * 2 + c] += block_in[f * channels + std::min(c, channels - 1)] * to_app;
                 // Windows applies an app's volume after THX: undo it on the
                 // capture (which has it), run THX, apply it again.
                 float app = p->volume;
                 if (p->capture_gain > 1e-6f)
                     for (float &v : block_in) v /= p->capture_gain;
+                for (float v : block_in) block_peak = std::max(block_peak, fabsf(v));
                 p->thx.process(block_in.data(), block_out.data());
                 if (dump_dir) {  // debugging: each app's THX input and output, block by block
                     if (!p->dump_in) {
@@ -1402,7 +1407,7 @@ int main(int argc, char **argv) {
                 std::lock_guard<std::mutex> g(st.lock);
                 st.gain = mute ? 0.0f : level;
             }
-            const std::vector<float> &out = mode == "bypass" ? raw : mix;
+            const std::vector<float> &out = mix;
             for (float v : out) out_peak = std::max(out_peak, fabsf(v));
             if (ren.rate == kRate) {
                 ren.fifo.insert(ren.fifo.end(), out.begin(), out.end());

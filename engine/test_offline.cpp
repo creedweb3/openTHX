@@ -34,6 +34,7 @@ int main(int argc, char **argv) {
     openthx::ThxApo thx;
     if (!thx.load(L"C:\\Windows\\System32\\RZTHXHPAPO.dll")) return 1;
     thx.set_settings(read_file(argv[4]), argc > 5 ? read_file(argv[5]) : openthx::Blob(), argc > 6 ? read_file(argv[6]) : openthx::Blob());
+    if (getenv("OPENTHX_DSP_OFF")) thx.set_enabled(false);
     if (!thx.start(ch, 480)) return 1;
 
     openthx::Blob raw = read_file(argv[1]);

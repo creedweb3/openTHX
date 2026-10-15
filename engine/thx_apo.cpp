@@ -204,6 +204,8 @@ public:
     volatile LONG pending_update = 0;
     volatile ULONGLONG param_tick = 1;
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // stands in for the service's settings event
+    volatile LONG dsp_enabled = 1;  // 0: THX's own bypass, as when Razer's app turns THX off
+    volatile LONG dsp_queries = 0;  // how often THX has read it
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
         if (riid == IID_IUnknown || riid == IID_IRzThxSrvHPStreamAPO) {
@@ -222,7 +224,8 @@ public:
         return S_OK;
     }
     virtual HRESULT STDMETHODCALLTYPE GetDSPEnabled(LONG *enabled) {
-        *enabled = 1;
+        *enabled = dsp_enabled;
+        InterlockedIncrement(&dsp_queries);
         return S_OK;
     }
     virtual HRESULT STDMETHODCALLTYPE GetRenderMode(ULONG *mode) {
@@ -482,6 +485,15 @@ bool ThxApo::start(int in_channels, int frames) {
         for (int i = 0; i < 300 && svc.stream_fetches == before; i++) Sleep(10);
         for (int i = 0; i < 20; i++) process(silence.data(), scratch.data());
     }
+    // Switched off: make sure THX has read that before real audio arrives.
+    if (!svc.dsp_enabled) {
+        LONG before = svc.dsp_queries;
+        apply_update();
+        for (int i = 0; i < 300 && svc.dsp_queries == before; i++) {
+            process(silence.data(), scratch.data());
+            Sleep(10);
+        }
+    }
     return true;
 }
 
@@ -506,6 +518,12 @@ ThxApo::~ThxApo() {
     impl_->apo = nullptr;
     // impl_ (with the stand-in service) is kept: the APO's worker thread may
     // still be finishing a call into it.
+}
+
+void ThxApo::set_enabled(bool on) {
+    if (!impl_) return;
+    InterlockedExchange(&impl_->service.dsp_enabled, on ? 1 : 0);
+    if (impl_->running) apply_update();
 }
 
 void ThxApo::stop() {

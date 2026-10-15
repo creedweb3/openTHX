@@ -225,3 +225,9 @@ compares loopback recordings of the headphones; offline renders with
   THX's 5 s reset, a 44.1 kHz source and 60 s of continuous noise.
 - openTHX's fade-in after a switch to openTHX is the one intended
   difference (first 0.3 s after switching).
+- THX switched off (GetDSPEnabled = 0, what Razer does when its app turns
+  THX off) copies stereo unchanged and downmixes 7.1 as
+  L = FL + 0.7071 C + 0.7071 LFE + 0.5 SL + 0.5 RL (R likewise). openTHX's
+  Stereo mode now switches THX off instead of passing the front pair.
+- Full matrix on a freshly started engine (OPENTHX_NO_FADE=1 to leave out
+  the intended fade-in after a switch): all eight signals bit-identical.
