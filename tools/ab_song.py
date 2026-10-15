@@ -29,6 +29,12 @@ def media_key(vk):
     ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
 
 
+def audio_on(device):
+    """Peak of what is playing on a render device (loopback, 0.3 s)."""
+    x = sc.get_microphone(device, include_loopback=True).record(numframes=14400, samplerate=48000)
+    return float(np.abs(x).max())
+
+
 def playing_app():
     for s in AudioUtilities.GetAllSessions():
         if s.Process and s.State == 1:
@@ -67,7 +73,12 @@ def main():
                 media_key(VK_MEDIA_PREV_TRACK)  # restart the track
                 recs[name] = r.record(numframes=int((args.seconds + 1.5) * rate)).astype(np.float64)
             recs[name].astype(np.float32).tofile(work / f"{name}.f32")
-            print(f"{name}: recorded")
+            # The app must really play to this path: some players keep their
+            # old output after Windows' default changes.
+            on_cable, on_thx = audio_on("CABLE Input ("), audio_on("THX Spatial")
+            print(f"{name}: recorded (audio on cable {on_cable:.3f}, on THX Spatial {on_thx:.3f})")
+            if (on_thx if name == "real" else on_cable) < 1e-4 or (on_cable if name == "real" else on_thx) > 1e-4:
+                raise SystemExit(f"{app} did not follow the switch to {device}; result would be invalid")
     finally:
         media_key(VK_MEDIA_PLAY_PAUSE)
         set_default(previous)

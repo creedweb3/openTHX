@@ -3,6 +3,8 @@
 // copied under an app name (e.g. Spotify.exe) so THX applies that app's profile.
 //
 // Usage: play_f32 <file.f32> <channels> <rate>
+// A file whose format differs from the mix format is opened in its own
+// format (Windows converts it if the endpoint cannot take it).
 
 #include <windows.h>
 #include <mmdeviceapi.h>
@@ -46,12 +48,30 @@ int main(int argc, char **argv) {
     bool is_float = mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
                     (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && ext->SubFormat == SUBTYPE_IEEE_FLOAT);
     printf("mix format: ch=%u rate=%lu bits=%u float=%d\n", mix->nChannels, mix->nSamplesPerSec, mix->wBitsPerSample, is_float);
+    DWORD flags = 0;
+    WAVEFORMATEXTENSIBLE own = {};
     if (!is_float || mix->nChannels != ch || (int)mix->nSamplesPerSec != rate) {
-        printf("mix format does not match the file; aborting\n");
-        return 1;
+        // Open the file's own format, as a game opening 7.1 does: THX's
+        // effect accepts multichannel input; otherwise Windows converts.
+        own.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        own.Format.nChannels = (WORD)ch;
+        own.Format.nSamplesPerSec = rate;
+        own.Format.wBitsPerSample = 32;
+        own.Format.nBlockAlign = (WORD)(ch * 4);
+        own.Format.nAvgBytesPerSec = rate * own.Format.nBlockAlign;
+        own.Format.cbSize = sizeof(own) - sizeof(WAVEFORMATEX);
+        own.Samples.wValidBitsPerSample = 32;
+        own.dwChannelMask = ch == 8 ? 0x63F : ch == 6 ? 0x60F : ch == 2 ? 0x3 : 0;
+        own.SubFormat = SUBTYPE_IEEE_FLOAT;
+        WAVEFORMATEX *closest = nullptr;
+        HRESULT ok = client->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, (WAVEFORMATEX *)&own, &closest);
+        if (closest) CoTaskMemFree(closest);
+        if (ok != S_OK) flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        printf("opening %d ch directly: %s\n", ch, ok == S_OK ? "supported" : "converted by Windows");
+        mix = (WAVEFORMATEX *)&own;
     }
 
-    HRESULT hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2000000 /* 200 ms */, 0, mix, nullptr);
+    HRESULT hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2000000 /* 200 ms */, 0, mix, nullptr);
     if (FAILED(hr)) {
         printf("Initialize failed 0x%08lX\n", (unsigned long)hr);
         return 1;
