@@ -203,6 +203,7 @@ public:
     volatile LONG stream_fetches = 0;
     volatile LONG pending_update = 0;
     volatile ULONGLONG param_tick = 1;
+    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // stands in for the service's settings event
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
         if (riid == IID_IUnknown || riid == IID_IRzThxSrvHPStreamAPO) {
@@ -266,8 +267,18 @@ private:
 
 // ---- Import hooks inside RZTHXHPAPO.dll ----------------------------------------
 
-StreamService g_service;
-HANDLE g_stream_event;
+// Each THX instance gets its own stand-in service. The APO's worker thread
+// asks for the service right after the instance is created or locked, so the
+// instance being set up is published in g_creating and each worker thread
+// keeps the one it got.
+StreamService *g_creating;
+thread_local StreamService *t_service;
+StreamService *current_service() {
+    if (!t_service) t_service = g_creating;
+    return t_service;
+}
+std::mutex g_create;  // one instance is set up at a time
+HMODULE g_mod;
 bool g_verbose;
 HRESULT(WINAPI *real_CoCreateInstance)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *);
 LSTATUS(WINAPI *real_RegQueryValueExW)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
@@ -275,7 +286,10 @@ HANDLE(WINAPI *real_OpenEventW)(DWORD, BOOL, LPCWSTR);
 HANDLE(WINAPI *real_CreateEventW)(LPSECURITY_ATTRIBUTES, BOOL, BOOL, LPCWSTR);
 
 HRESULT WINAPI hook_CoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD ctx, REFIID iid, LPVOID *ppv) {
-    if (clsid == CLSID_RzThxSrvHPStreamAPO) return g_service.QueryInterface(iid, ppv);
+    if (clsid == CLSID_RzThxSrvHPStreamAPO) {
+        StreamService *service = current_service();
+        return service ? service->QueryInterface(iid, ppv) : E_FAIL;
+    }
     return real_CoCreateInstance(clsid, outer, ctx, iid, ppv);
 }
 
@@ -299,9 +313,10 @@ ULONG WINAPI hook_EventWriteTransfer(REGHANDLE, PCEVENT_DESCRIPTOR, LPCGUID, LPC
 // Global\RazerTHXHPStreamAPOEvent belongs to the real service; hand the APO a
 // private event so settings changes stay inside this process.
 HANDLE private_event(LPCWSTR name) {
-    if (!name || !wcsstr(name, L"RazerTHXHPStreamAPOEvent")) return nullptr;
+    StreamService *service = current_service();
+    if (!name || !wcsstr(name, L"RazerTHXHPStreamAPOEvent") || !service) return nullptr;
     HANDLE dup = nullptr;
-    DuplicateHandle(GetCurrentProcess(), g_stream_event, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    DuplicateHandle(GetCurrentProcess(), service->event, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
     return dup;
 }
 
@@ -351,28 +366,32 @@ struct ThxApo::Impl {
     int in_ch = 0, frames = 0;
     bool running = false;
     Blob stream, device, comm;
+    StreamService service;
 };
 
 bool ThxApo::load(const wchar_t *dll_path) {
     impl_ = new Impl;
-    g_verbose = verbose;
-    impl_->mod = LoadLibraryW(dll_path);
-    if (!impl_->mod) {
-        fprintf(stderr, "openthx: cannot load THX DLL (error %lu)\n", GetLastError());
-        return false;
+    std::lock_guard<std::mutex> g(g_create);
+    g_creating = &impl_->service;
+    if (!g_mod) {  // load and patch the DLL once; later instances share it
+        g_verbose = verbose;
+        g_mod = LoadLibraryW(dll_path);
+        if (!g_mod) {
+            fprintf(stderr, "openthx: cannot load THX DLL (error %lu)\n", GetLastError());
+            return false;
+        }
+        real_CoCreateInstance = (decltype(real_CoCreateInstance))patch_import(g_mod, "ole32.dll", "CoCreateInstance", (void *)hook_CoCreateInstance);
+        real_RegQueryValueExW = (decltype(real_RegQueryValueExW))patch_import(g_mod, "advapi32.dll", "RegQueryValueExW", (void *)hook_RegQueryValueExW);
+        real_OpenEventW = (decltype(real_OpenEventW))patch_import(g_mod, "kernel32.dll", "OpenEventW", (void *)hook_OpenEventW);
+        real_CreateEventW = (decltype(real_CreateEventW))patch_import(g_mod, "kernel32.dll", "CreateEventW", (void *)hook_CreateEventW);
+        patch_import(g_mod, "advapi32.dll", "EventWriteTransfer", (void *)hook_EventWriteTransfer);
+        if (verbose) *(volatile UINT *)((BYTE *)g_mod + 0x604000) = 6;  // TraceLogging LevelPlus1 (DAT_180604000)
+        if (!real_CoCreateInstance) {
+            fprintf(stderr, "openthx: unexpected THX DLL (no CoCreateInstance import)\n");
+            return false;
+        }
     }
-    HMODULE mod = impl_->mod;
-    g_stream_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    real_CoCreateInstance = (decltype(real_CoCreateInstance))patch_import(mod, "ole32.dll", "CoCreateInstance", (void *)hook_CoCreateInstance);
-    real_RegQueryValueExW = (decltype(real_RegQueryValueExW))patch_import(mod, "advapi32.dll", "RegQueryValueExW", (void *)hook_RegQueryValueExW);
-    real_OpenEventW = (decltype(real_OpenEventW))patch_import(mod, "kernel32.dll", "OpenEventW", (void *)hook_OpenEventW);
-    real_CreateEventW = (decltype(real_CreateEventW))patch_import(mod, "kernel32.dll", "CreateEventW", (void *)hook_CreateEventW);
-    patch_import(mod, "advapi32.dll", "EventWriteTransfer", (void *)hook_EventWriteTransfer);
-    if (verbose) *(volatile UINT *)((BYTE *)mod + 0x604000) = 6;  // TraceLogging LevelPlus1 (DAT_180604000)
-    if (!real_CoCreateInstance) {
-        fprintf(stderr, "openthx: unexpected THX DLL (no CoCreateInstance import)\n");
-        return false;
-    }
+    HMODULE mod = impl_->mod = g_mod;
 
     auto get_class = (HRESULT(WINAPI *)(REFCLSID, REFIID, void **))GetProcAddress(mod, "DllGetClassObject");
     IClassFactory *factory = nullptr;
@@ -396,22 +415,26 @@ void ThxApo::set_settings(const Blob &stream, const Blob &device, const Blob &co
     impl_->device = device;
     impl_->comm = comm;
     if (impl_->running) {
-        std::lock_guard<std::mutex> g(g_service.lock);
-        g_service.stream = stream;
-        g_service.device = device;
-        g_service.comm = comm;
+        std::lock_guard<std::mutex> g(impl_->service.lock);
+        impl_->service.stream = stream;
+        impl_->service.device = device;
+        impl_->service.comm = comm;
     }
     if (impl_->running) apply_update();
 }
 
 void ThxApo::apply_update() {
-    g_service.param_tick = g_service.param_tick + 1;
-    InterlockedExchange(&g_service.pending_update, 1);
-    SetEvent(g_stream_event);
+    StreamService &svc = impl_->service;
+    svc.param_tick = svc.param_tick + 1;
+    InterlockedExchange(&svc.pending_update, 1);
+    SetEvent(svc.event);
 }
 
 bool ThxApo::start(int in_channels, int frames) {
     Impl &m = *impl_;
+    StreamService &svc = m.service;
+    std::lock_guard<std::mutex> creating(g_create);
+    g_creating = &svc;
     m.in_ch = in_channels;
     m.frames = frames;
     m.in_buf.assign((size_t)frames * in_channels, 0.0f);
@@ -431,10 +454,10 @@ bool ThxApo::start(int in_channels, int frames) {
     // sends the app's own settings once it has identified the stream. THX only
     // applies changed fields, so follow the same order.
     {
-        std::lock_guard<std::mutex> g(g_service.lock);
-        g_service.device = m.device;
-        g_service.comm = m.comm;
-        g_service.stream = m.device.empty() ? m.stream : m.device;
+        std::lock_guard<std::mutex> g(svc.lock);
+        svc.device = m.device;
+        svc.comm = m.comm;
+        svc.stream = m.device.empty() ? m.stream : m.device;
     }
     APO_CONNECTION_DESCRIPTOR in_desc{APO_CONNECTION_BUFFER_TYPE_ALLOCATED, (UINT_PTR)m.in_buf.data(), (UINT32)frames, m.in_fmt, APO_CONNECTION_DESCRIPTOR_SIGNATURE};
     APO_CONNECTION_DESCRIPTOR out_desc{APO_CONNECTION_BUFFER_TYPE_ALLOCATED, (UINT_PTR)m.out_buf.data(), (UINT32)frames, m.out_fmt, APO_CONNECTION_DESCRIPTOR_SIGNATURE};
@@ -442,21 +465,21 @@ bool ThxApo::start(int in_channels, int frames) {
     if (FAILED(m.cfg->LockForProcess(1, ins, 1, outs))) return false;
     m.running = true;
 
-    for (int i = 0; i < 300 && !g_service.stream_fetches; i++) Sleep(10);
-    if (!g_service.stream_fetches) {
+    for (int i = 0; i < 300 && !svc.stream_fetches; i++) Sleep(10);
+    if (!svc.stream_fetches) {
         fprintf(stderr, "openthx: THX never asked for its settings\n");
         return false;
     }
     std::vector<float> silence((size_t)frames * in_channels, 0.0f), scratch((size_t)frames * 2);
     for (int i = 0; i < 20; i++) process(silence.data(), scratch.data());
     if (!m.device.empty()) {
-        LONG before = g_service.stream_fetches;
+        LONG before = svc.stream_fetches;
         {
-            std::lock_guard<std::mutex> g(g_service.lock);
-            g_service.stream = m.stream;
+            std::lock_guard<std::mutex> g(svc.lock);
+            svc.stream = m.stream;
         }
         apply_update();
-        for (int i = 0; i < 300 && g_service.stream_fetches == before; i++) Sleep(10);
+        for (int i = 0; i < 300 && svc.stream_fetches == before; i++) Sleep(10);
         for (int i = 0; i < 20; i++) process(silence.data(), scratch.data());
     }
     return true;

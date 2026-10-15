@@ -1,7 +1,7 @@
 // Switch VB-Cable between stereo and 7.1, so games see 7.1 speakers on
 // "CABLE Input" (as they do on Razer's THX Spatial device) and openTHX
 // captures all 8 channels from "CABLE Output".
-// Usage: cable_channels 8|2      (prints the formats before and after)
+// Usage: cable_channels 8|2 [-32|24|2432|16]   (prints the formats before and after)
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -10,6 +10,7 @@
 #include <ksmedia.h>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 static const GUID CLSID_PolicyConfigClient = {0x870af99c, 0x171d, 0x4f9e, {0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9}};
 static const GUID IID_IPolicyConfig = {0xf8679f50, 0x850a, 0x41cf, {0x9c, 0x72, 0x43, 0x0f, 0x29, 0x02, 0x90, 0xc8}};
@@ -98,8 +99,12 @@ int wmain(int argc, wchar_t **argv) {
             // The device format stays integer (what VB-Cable exposes); the
             // shared-mode mix format is float.
             HRESULT hr = E_FAIL;
-            for (int bits : {24, 2432, 16}) {  // the best VB-Cable accepts
-                WAVEFORMATEXTENSIBLE dfmt = format(ch, bits, false), mfmt = format(ch, 32, true);
+            // The best VB-Cable accepts: float keeps the audio exact (integer
+            // device formats quantize; 24-bit measured as 20-bit effective).
+            std::vector<int> order = {-32, 24, 2432, 16};
+            if (argc > 2) order = {_wtoi(argv[2])};  // one format only: -32 (float), 24, 2432 or 16
+            for (int bits : order) {
+                WAVEFORMATEXTENSIBLE dfmt = format(ch, bits < 0 ? 32 : bits, bits < 0), mfmt = format(ch, 32, true);
                 hr = pc->SetDeviceFormat(id, (WAVEFORMATEX *)&dfmt, (WAVEFORMATEX *)&mfmt);
                 if (SUCCEEDED(hr)) break;
             }
