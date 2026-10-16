@@ -1768,7 +1768,11 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        if (ren.fifo.size() > max_queue) ren.fifo.erase(ren.fifo.begin(), ren.fifo.end() - (size_t)kBlock * 2 * 2);
+        if (ren.fifo.size() > max_queue) {
+            ren.fifo.erase(ren.fifo.begin(), ren.fifo.end() - (size_t)kBlock * 2 * 2);
+            std::lock_guard<std::mutex> g(st.lock);
+            st.glitches++;  // audio dropped: the clocks drifted apart
+        }
         if (produced) {
             std::lock_guard<std::mutex> g(st.lock);
             st.in_peak = in_peak;

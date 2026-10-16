@@ -11,6 +11,7 @@ cd /d "%~dp0"
 %CXX% -o test_offline.exe test_offline.cpp thx_apo.cpp %LIBS% || exit /b 1
 %CXX% -o test_multi.exe test_multi.cpp thx_apo.cpp %LIBS% || exit /b 1
 %CXX% -o test_presets.exe test_presets.cpp %LIBS% || exit /b 1
+%CXX% -I. -o ..\host\mkpreset.exe ..\host\mkpreset.cpp || exit /b 1
 rem Helpers the app runs: VB-Cable 7.1 setup.
 %CXX% -municode -o ..\host\cable_channels.exe ..\host\cable_channels.cpp -lole32 -luuid || exit /b 1
 echo built
