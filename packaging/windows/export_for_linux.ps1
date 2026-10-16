@@ -3,7 +3,7 @@
 # snapshot of Razer THX's own settings and app modes in profiles\razer,
 # written by `openthx-engine --export-razer`. Run it before leaving Windows,
 # with Razer THX still installed, then copy the folder to the Linux machine
-# and run packaging/linux/import_windows.sh on it.
+# and run packaging/linux/setup.sh --import <folder> (or import_windows.sh) on it.
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\export_for_linux.ps1 [-Out D:\openthx-linux]
 
@@ -24,5 +24,12 @@ if (Test-Path $razer) { Remove-Item -Recurse -Force $razer }
 & $engine --export-razer $razer
 if ($LASTEXITCODE -ne 0) { throw "openthx-engine --export-razer failed (exit $LASTEXITCODE)" }
 
-Write-Host "Done: $Out"
-Write-Host 'Also keep thx\RZTHXHPAPO.dll for the Linux setup (personal use only).'
+# The Linux setup (packaging/linux/setup.sh --import) also takes the THX DLL
+# and the Wine host from here: the host is built on Windows by engine\build.cmd.
+Copy-Item -Force (Join-Path $root 'thx\RZTHXHPAPO.dll') $Out
+$thxhost = Join-Path $root 'engine\openthx-thxhost.exe'
+if (Test-Path $thxhost) { Copy-Item -Force $thxhost $Out }
+else { Write-Warning "$thxhost not found: run engine\build.cmd, or the Linux setup needs --thxhost" }
+
+Write-Host "Done: $Out (personal use only: it holds Razer/THX files)"
+
