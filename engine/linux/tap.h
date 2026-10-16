@@ -1,0 +1,51 @@
+// An app's audio on its way from PipeWire's data thread to the engine's
+// worker, and the app pipe it feeds. No PipeWire here, so the L2 test
+// (test_l2.cpp) runs the same path offline.
+#pragma once
+
+#include "../core/engine.h"
+#include "../core/util.h"
+
+#include <atomic>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace openthx {
+
+constexpr int kChannels = 8;  // openTHX's input, as the 7.1 cable on Windows (mask 0x63F)
+
+// One producer, one consumer: the data thread on one side, the worker on the other.
+class Ring {
+public:
+    explicit Ring(size_t capacity) : buf_(capacity) {}
+    size_t size() const { return w_.load(std::memory_order_acquire) - r_.load(std::memory_order_acquire); }
+    bool push(const float *p, size_t n);  // all or nothing
+    size_t pop(float *p, size_t n);       // p may be null: discard
+
+private:
+    std::vector<float> buf_;
+    std::atomic<size_t> r_{0}, w_{0};
+};
+
+struct Tap {
+    uint32_t node = 0;                         // the app stream's node id
+    void *port[kChannels] = {};                // the filter's input ports
+    std::string port_name[kChannels];
+    Ring ring{(size_t)kRate * 2 * kChannels};  // 2 s: holds the audio while THX starts
+    // Taken only while the app's node runs: a paused app sends nothing, as
+    // with process loopback on Windows, so its pipe closes after 10 s.
+    std::atomic<bool> running{false};
+};
+
+// An app pipe fed by a Tap.
+struct TapPipe : AppPipe {
+    std::shared_ptr<Tap> tap;
+    std::function<void()> on_close;  // the backend's clean-up
+    ~TapPipe() override {
+        if (on_close) on_close();
+    }
+    void drain(int channels) override;
+};
+
+}  // namespace openthx

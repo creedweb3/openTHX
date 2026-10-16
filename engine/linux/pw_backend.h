@@ -1,0 +1,160 @@
+// The PipeWire backend (docs/LINUX_PORT.md sections 1.3-1.6), Mode A: one
+// graph at 48 kHz driven by the headphones.
+//
+// - A null sink "openTHX" (8 ch, 7.1) is the default output. It discards
+//   what it gets; apps linked to it are what openTHX processes.
+// - The engine's pw_filter gets 8 input ports per app stream linked to the
+//   null sink and links them from the app's output ports, so each app
+//   arrives unmixed. The app's own volume is held at 1.0 inside its stream
+//   (softVolumes) and applied by the engine after THX, as on Windows.
+// - The filter's two output ports are linked to the headphone sink.
+//
+// Threads: PipeWire's main loop (registry, links, volumes) runs on a
+// pw_thread_loop; the filter's process callback runs on PipeWire's
+// real-time data thread and only moves audio between rings; the engine's
+// worker (linux/main.cpp) drains the rings, runs THX and the mixer, and
+// fills the output ring.
+#pragma once
+
+#include "../core/engine.h"
+#include "tap.h"
+#include "thx_remote.h"
+
+#include <spa/utils/hook.h>
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+struct pw_thread_loop;
+struct pw_context;
+struct pw_core;
+struct pw_registry;
+struct pw_filter;
+struct pw_proxy;
+struct pw_metadata;
+struct spa_io_position;
+struct spa_pod;
+struct spa_dict;
+
+namespace openthx {
+
+class PwAudio : public AudioBackend {
+public:
+    PwAudio(ThxHost &host, std::string profiles_dir) : host_(host), profiles_dir_(std::move(profiles_dir)) {}
+    ~PwAudio() override;
+
+    // Connect, pick the headphones (`out`: node.name or part of its
+    // description; empty: the default output, else the first real one),
+    // create openTHX's sink and filter and make the sink the default.
+    bool start(const std::string &out);
+    // Give the default back to the headphones and disconnect.
+    void stop();
+
+    // AudioBackend. On Linux an AppSession's pid is the stream's node id:
+    // every app stream gets its own THX instance.
+    std::unique_ptr<ThxBackend> make_thx() override;
+    std::unique_ptr<AppPipe> open_capture(const AppSession &app, int channels) override;
+    std::map<uint32_t, uint32_t> parent_pids() override { return {}; }
+    void set_output(bool thx) override;
+
+    // Worker side.
+    std::vector<AppSession> apps();  // app streams linked to openTHX's sink
+    void close_tap(const std::shared_ptr<Tap> &t);
+    void update_state(State &st);  // mode, devices, volume, counters
+    float gain() const { return gain_.load(); }  // openTHX's sink volume, applied to the mix
+
+    Ring out{(size_t)kRate * 2 / 2};  // mixed stereo for the data thread, 0.5 s
+    int wake_fd = -1;                 // written by the data thread every cycle
+    std::atomic<unsigned> underruns{0}, glitches{0};
+    std::atomic<uint32_t> rate{0};  // the graph's rate
+
+    // A sink or app stream node, bound for its properties, state and volume.
+    struct Node {
+        PwAudio *self = nullptr;
+        uint32_t id = 0;
+        std::string media_class, name, desc;
+        std::map<std::string, std::string> props;  // from the node's info: application.* and the rest
+        pw_proxy *proxy = nullptr;
+        spa_hook listener{};
+        bool running = false;
+        bool has_props = false, mute = false;
+        std::vector<float> volumes;  // channelVolumes: what the user set
+        bool held = false;           // softVolumes held at 1 for openTHX
+        uint64_t off_sink = 0;       // when it stopped playing into openTHX (0: it plays there)
+        // What softVolumes were last set for (held, channelVolumes, mute).
+        // A stream's reported softVolumes say 1.0 while it applies
+        // channelVolumes, so they cannot tell whether the hold is in place.
+        std::string sent;
+    };
+
+    // PipeWire callbacks (glue in pw_backend.cpp).
+    void on_global(uint32_t id, const char *type, const spa_dict *props);
+    void on_global_remove(uint32_t id);
+    void on_node_info(Node &n, const spa_dict *props, int state);
+    void on_node_props(Node &n, const spa_pod *param);
+    void on_default(const char *key, const char *value);
+    void on_process(spa_io_position *pos);
+    void on_core_done(uint32_t id, int seq);
+
+private:
+    struct Port {
+        uint32_t node = 0;
+        std::string name, channel;
+        bool output = false, monitor = false;
+    };
+    struct Link {
+        uint32_t out_port = 0, in_port = 0;
+    };
+    struct MyLink {
+        pw_proxy *proxy = nullptr;
+        uint64_t made = 0;
+    };
+
+    void sync();  // wait for the server to have handled everything sent so far
+    void reconcile();
+    void make_link(uint32_t out_port, uint32_t in_port);
+    void hold_volume(Node &n, bool hold);
+    void set_default_sink(const std::string &name);
+    std::string app_exe(const Node &n) const;
+    uint32_t find_port(uint32_t node, bool output, const std::string &channel) const;
+
+    ThxHost &host_;
+    std::string profiles_dir_;
+    std::map<std::string, std::string> aliases_;  // profiles/linux_aliases.txt: binary=Exe.exe
+    pw_thread_loop *loop_ = nullptr;
+    pw_context *context_ = nullptr;
+    pw_core *core_ = nullptr;
+    pw_registry *registry_ = nullptr;
+    pw_filter *filter_ = nullptr;
+    pw_proxy *sink_proxy_ = nullptr;
+    pw_metadata *metadata_ = nullptr;
+    pw_proxy *metadata_proxy_ = nullptr;
+    spa_hook core_hook_{}, registry_hook_{}, filter_hook_{}, metadata_hook_{};
+    int sync_seq_ = 0;
+    bool synced_ = false;
+
+    std::map<uint32_t, std::unique_ptr<Node>> nodes_;
+    std::map<uint32_t, Port> ports_;
+    std::map<uint32_t, Link> links_;
+    std::map<std::pair<uint32_t, uint32_t>, MyLink> my_links_;
+    std::vector<std::shared_ptr<Tap>> taps_;  // the worker's list (loop lock)
+    void *out_port_[2] = {};
+    uint32_t sink_node_ = 0, filter_node_ = 0, hp_node_ = 0;
+    std::string hp_name_, default_sink_;
+
+    // Data thread side: taps published to the process callback.
+    static constexpr int kMaxTaps = 64;
+    std::atomic<Tap *> slots_[kMaxTaps] = {};
+    std::atomic<bool> in_process_{false};
+    std::vector<float> scratch_;
+    bool primed_ = false;
+    uint64_t frames_ = 0, short_at_ = 0;  // frames played; when the ring last ran short
+    std::atomic<float> gain_{1.0f};
+};
+
+}  // namespace openthx

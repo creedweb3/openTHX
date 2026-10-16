@@ -1,0 +1,649 @@
+#include "pw_backend.h"
+
+#include <pipewire/extensions/metadata.h>
+#include <pipewire/filter.h>
+#include <pipewire/pipewire.h>
+#include <spa/param/props.h>
+#include <spa/pod/builder.h>
+#include <spa/pod/iter.h>
+#include <spa/utils/defs.h>
+#include <spa/utils/result.h>
+
+#include <sys/eventfd.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+
+#include "../core/util.h"
+
+namespace openthx {
+
+namespace {
+
+// 7.1 in the order of the Windows cable's mask 0x63F (RL/RR are Windows' back pair).
+const char *const kPos[kChannels] = {"FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR"};
+constexpr const char *kSinkName = "openthx";
+constexpr uint32_t kMaxQuantum = 8192;
+
+std::string prop(const spa_dict *d, const char *key) {
+    const char *v = d ? spa_dict_lookup(d, key) : nullptr;
+    return v ? v : "";
+}
+
+bool ends_with_nocase(const std::string &s, const std::string &end) {
+    if (s.size() < end.size()) return false;
+    for (size_t i = 0; i < end.size(); i++)
+        if (tolower((unsigned char)s[s.size() - end.size() + i]) != tolower((unsigned char)end[i])) return false;
+    return true;
+}
+
+// The "name" in a metadata value such as { "name": "openthx" }.
+std::string json_name(const char *value) {
+    std::string v = value ? value : "";
+    size_t k = v.find("\"name\"");
+    if (k == std::string::npos) return "";
+    size_t a = v.find('"', v.find(':', k) + 1);
+    size_t b = a == std::string::npos ? a : v.find('"', a + 1);
+    return b == std::string::npos ? "" : v.substr(a + 1, b - a - 1);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- PipeWire glue
+
+namespace {
+
+void node_info(void *data, const pw_node_info *info) {
+    auto *n = (PwAudio::Node *)data;
+    n->self->on_node_info(*n, (info->change_mask & PW_NODE_CHANGE_MASK_PROPS) ? info->props : nullptr, info->state);
+}
+
+void node_param(void *data, int, uint32_t id, uint32_t, uint32_t, const spa_pod *param) {
+    auto *n = (PwAudio::Node *)data;
+    if (id == SPA_PARAM_Props && param) n->self->on_node_props(*n, param);
+}
+
+const pw_node_events kNodeEvents = [] {
+    pw_node_events e{};
+    e.version = PW_VERSION_NODE_EVENTS;
+    e.info = node_info;
+    e.param = node_param;
+    return e;
+}();
+
+const pw_registry_events kRegistryEvents = [] {
+    pw_registry_events e{};
+    e.version = PW_VERSION_REGISTRY_EVENTS;
+    e.global = [](void *data, uint32_t id, uint32_t, const char *type, uint32_t, const spa_dict *props) {
+        ((PwAudio *)data)->on_global(id, type, props);
+    };
+    e.global_remove = [](void *data, uint32_t id) { ((PwAudio *)data)->on_global_remove(id); };
+    return e;
+}();
+
+const pw_core_events kCoreEvents = [] {
+    pw_core_events e{};
+    e.version = PW_VERSION_CORE_EVENTS;
+    e.done = [](void *data, uint32_t id, int seq) { ((PwAudio *)data)->on_core_done(id, seq); };
+    e.error = [](void *, uint32_t id, int, int res, const char *message) {
+        fprintf(stderr, "openthx: PipeWire error on object %u: %s (%s)\n", id, message, spa_strerror(res));
+    };
+    return e;
+}();
+
+const pw_filter_events kFilterEvents = [] {
+    pw_filter_events e{};
+    e.version = PW_VERSION_FILTER_EVENTS;
+    e.state_changed = [](void *, pw_filter_state, pw_filter_state state, const char *error) {
+        if (state == PW_FILTER_STATE_ERROR) fprintf(stderr, "openthx: PipeWire filter error: %s\n", error ? error : "?");
+    };
+    e.process = [](void *data, spa_io_position *pos) { ((PwAudio *)data)->on_process(pos); };
+    return e;
+}();
+
+const pw_metadata_events kMetadataEvents = [] {
+    pw_metadata_events e{};
+    e.version = PW_VERSION_METADATA_EVENTS;
+    e.property = [](void *data, uint32_t subject, const char *key, const char *, const char *value) {
+        if (subject == PW_ID_CORE) ((PwAudio *)data)->on_default(key, value);
+        return 0;
+    };
+    return e;
+}();
+
+}  // namespace
+
+// ---------------------------------------------------------------- start / stop
+
+PwAudio::~PwAudio() { stop(); }
+
+bool PwAudio::start(const std::string &out) {
+    for (const std::string &line : read_lines(join(profiles_dir_, "linux_aliases.txt"))) {
+        size_t eq = line.find('=');
+        if (eq != std::string::npos && line[0] != '#') aliases_[line.substr(0, eq)] = line.substr(eq + 1);
+    }
+    scratch_.resize((size_t)kMaxQuantum * kChannels);
+    wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+
+    pw_init(nullptr, nullptr);
+    loop_ = pw_thread_loop_new("openthx-pw", nullptr);
+    context_ = pw_context_new(pw_thread_loop_get_loop(loop_), nullptr, 0);
+    if (!loop_ || !context_ || pw_thread_loop_start(loop_) < 0) return false;
+    pw_thread_loop_lock(loop_);
+    core_ = pw_context_connect(context_, nullptr, 0);
+    if (!core_) {
+        pw_thread_loop_unlock(loop_);
+        fprintf(stderr, "openthx: cannot connect to PipeWire\n");
+        return false;
+    }
+    pw_core_add_listener(core_, &core_hook_, &kCoreEvents, this);
+    registry_ = pw_core_get_registry(core_, PW_VERSION_REGISTRY, 0);
+    pw_registry_add_listener(registry_, &registry_hook_, &kRegistryEvents, this);
+    sync();  // every global
+    sync();  // the info and volumes of the nodes bound on the way
+
+    // The headphones: as asked, else the default output, else the first real one.
+    for (auto &[id, n] : nodes_) {
+        if (n->media_class != "Audio/Sink" || n->name == kSinkName) continue;
+        bool match = out.empty() ? n->name == default_sink_ : n->name == out || n->desc.find(out) != std::string::npos;
+        if (match || (out.empty() && !hp_node_)) hp_node_ = id;
+        if (match) break;
+    }
+    if (!hp_node_) {
+        pw_thread_loop_unlock(loop_);
+        fprintf(stderr, "openthx: output '%s' not found\n", out.c_str());
+        return false;
+    }
+    hp_name_ = nodes_[hp_node_]->name;
+
+    // openTHX's input: a null sink, gone with the engine (WirePlumber then
+    // moves the apps to the headphones). Low driver priority: the
+    // headphones drive the graph (Mode A).
+    pw_properties *sink = pw_properties_new("factory.name", "support.null-audio-sink", PW_KEY_NODE_NAME, kSinkName,
+                                            PW_KEY_NODE_DESCRIPTION, "openTHX", PW_KEY_MEDIA_CLASS, "Audio/Sink",
+                                            "audio.channels", "8", "audio.rate", "48000", "audio.position",
+                                            "[ FL FR FC LFE RL RR SL SR ]", PW_KEY_OBJECT_LINGER, "false",
+                                            PW_KEY_PRIORITY_DRIVER, "1", nullptr);
+    sink_proxy_ = (pw_proxy *)pw_core_create_object(core_, "adapter", PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, &sink->dict, 0);
+    pw_properties_free(sink);
+
+    // The engine: no media.class, so the session manager leaves its ports alone.
+    filter_ = pw_filter_new(core_, "openthx-engine",
+                            pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Filter", PW_KEY_MEDIA_ROLE, "DSP",
+                                              PW_KEY_NODE_DESCRIPTION, "openTHX engine", PW_KEY_NODE_LATENCY, "480/48000",
+                                              PW_KEY_NODE_AUTOCONNECT, "false", nullptr));
+    pw_filter_add_listener(filter_, &filter_hook_, &kFilterEvents, this);
+    for (int c = 0; c < 2; c++)
+        out_port_[c] = pw_filter_add_port(filter_, PW_DIRECTION_OUTPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(int),
+                                          pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio", PW_KEY_PORT_NAME,
+                                                            c ? "out_FR" : "out_FL", PW_KEY_AUDIO_CHANNEL, kPos[c], nullptr),
+                                          nullptr, 0);
+    if (pw_filter_connect(filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0) {
+        pw_thread_loop_unlock(loop_);
+        fprintf(stderr, "openthx: cannot start the PipeWire filter\n");
+        return false;
+    }
+    sync();
+    sync();
+    if (!metadata_) fprintf(stderr, "openthx: no default metadata (is WirePlumber running?); route apps to openTHX by hand\n");
+    set_default_sink(kSinkName);
+    reconcile();
+    pw_thread_loop_unlock(loop_);
+    return sink_node_ != 0;
+}
+
+void PwAudio::stop() {
+    if (!loop_) return;
+    pw_thread_loop_lock(loop_);
+    if (core_) {
+        if (default_sink_ == kSinkName && !hp_name_.empty()) set_default_sink(hp_name_);
+        for (auto &[id, n] : nodes_)
+            if (n->held) hold_volume(*n, false);
+        sync();
+        for (auto &[k, l] : my_links_) pw_proxy_destroy(l.proxy);
+        my_links_.clear();
+        for (auto &[id, n] : nodes_) {
+            spa_hook_remove(&n->listener);
+            pw_proxy_destroy(n->proxy);
+        }
+        nodes_.clear();
+        if (metadata_proxy_) {
+            spa_hook_remove(&metadata_hook_);
+            pw_proxy_destroy(metadata_proxy_);
+        }
+        if (filter_) pw_filter_destroy(filter_);
+        if (sink_proxy_) pw_proxy_destroy(sink_proxy_);
+        pw_core_disconnect(core_);
+        core_ = nullptr;
+    }
+    pw_thread_loop_unlock(loop_);
+    pw_thread_loop_stop(loop_);
+    if (context_) pw_context_destroy(context_);
+    pw_thread_loop_destroy(loop_);
+    loop_ = nullptr;
+    if (wake_fd >= 0) close(wake_fd);
+    wake_fd = -1;
+}
+
+void PwAudio::sync() {
+    sync_seq_ = pw_core_sync(core_, PW_ID_CORE, sync_seq_);
+    synced_ = false;
+    while (!synced_) pw_thread_loop_wait(loop_);
+}
+
+void PwAudio::on_core_done(uint32_t id, int seq) {
+    if (id == PW_ID_CORE && seq == sync_seq_) {
+        synced_ = true;
+        pw_thread_loop_signal(loop_, false);
+    }
+}
+
+// ---------------------------------------------------------------- registry
+
+void PwAudio::on_global(uint32_t id, const char *type, const spa_dict *props) {
+    if (!strcmp(type, PW_TYPE_INTERFACE_Node)) {
+        std::string cls = prop(props, PW_KEY_MEDIA_CLASS);
+        if (cls != "Stream/Output/Audio" && cls != "Audio/Sink") return;
+        auto n = std::make_unique<Node>();
+        n->self = this;
+        n->id = id;
+        n->media_class = cls;
+        n->name = prop(props, PW_KEY_NODE_NAME);
+        n->desc = prop(props, PW_KEY_NODE_DESCRIPTION);
+        if (n->name == kSinkName) sink_node_ = id;
+        n->proxy = (pw_proxy *)pw_registry_bind(registry_, id, type, PW_VERSION_NODE, 0);
+        if (!n->proxy) return;
+        pw_node_add_listener((pw_node *)n->proxy, &n->listener, &kNodeEvents, n.get());
+        uint32_t ids[] = {SPA_PARAM_Props};
+        pw_node_subscribe_params((pw_node *)n->proxy, ids, 1);
+        nodes_[id] = std::move(n);
+    } else if (!strcmp(type, PW_TYPE_INTERFACE_Port)) {
+        Port p;
+        p.node = (uint32_t)atoi(prop(props, PW_KEY_NODE_ID).c_str());
+        p.name = prop(props, PW_KEY_PORT_NAME);
+        p.output = prop(props, PW_KEY_PORT_DIRECTION) == "out";
+        p.monitor = prop(props, PW_KEY_PORT_MONITOR) == "true";
+        p.channel = prop(props, PW_KEY_AUDIO_CHANNEL);
+        if (p.channel.empty() && p.name.find('_') != std::string::npos) p.channel = p.name.substr(p.name.rfind('_') + 1);
+        ports_[id] = p;
+    } else if (!strcmp(type, PW_TYPE_INTERFACE_Link)) {
+        Link l;
+        l.out_port = (uint32_t)atoi(prop(props, PW_KEY_LINK_OUTPUT_PORT).c_str());
+        l.in_port = (uint32_t)atoi(prop(props, PW_KEY_LINK_INPUT_PORT).c_str());
+        links_[id] = l;
+    } else if (!strcmp(type, PW_TYPE_INTERFACE_Metadata)) {
+        if (metadata_proxy_ || prop(props, PW_KEY_METADATA_NAME) != "default") return;
+        metadata_proxy_ = (pw_proxy *)pw_registry_bind(registry_, id, type, PW_VERSION_METADATA, 0);
+        metadata_ = (pw_metadata *)metadata_proxy_;
+        if (metadata_) pw_metadata_add_listener(metadata_, &metadata_hook_, &kMetadataEvents, this);
+    } else {
+        return;
+    }
+    if (filter_) reconcile();
+}
+
+void PwAudio::on_global_remove(uint32_t id) {
+    auto n = nodes_.find(id);
+    if (n != nodes_.end()) {
+        spa_hook_remove(&n->second->listener);
+        pw_proxy_destroy(n->second->proxy);
+        nodes_.erase(n);
+        if (id == hp_node_) hp_node_ = 0;
+        if (id == sink_node_) sink_node_ = 0;
+    }
+    ports_.erase(id);
+    // A link going away needs no reaction here: an app stream being torn
+    // down loses its links before its ports, and relinking those would fail.
+    // The worker's next apps() call restores links lost otherwise.
+    if (links_.erase(id)) return;
+    if (filter_) reconcile();
+}
+
+void PwAudio::on_node_info(Node &n, const spa_dict *props, int state) {
+    if (props) {
+        const spa_dict_item *it;
+        spa_dict_for_each(it, props) n.props[it->key] = it->value ? it->value : "";
+        if (!n.props["node.description"].empty()) n.desc = n.props["node.description"];
+    }
+    n.running = state == PW_NODE_STATE_RUNNING;
+    for (auto &t : taps_)
+        if (t->node == n.id) t->running.store(n.running);
+}
+
+void PwAudio::on_node_props(Node &n, const spa_pod *param) {
+    if (!spa_pod_is_object_type(param, SPA_TYPE_OBJECT_Props)) return;
+    const spa_pod_object *obj = (const spa_pod_object *)param;
+    const spa_pod_prop *p;
+    float v[64];
+    bool b;
+    SPA_POD_OBJECT_FOREACH(obj, p) {
+        switch (p->key) {
+        case SPA_PROP_channelVolumes: {
+            uint32_t k = spa_pod_copy_array(&p->value, SPA_TYPE_Float, v, 64);
+            n.volumes.assign(v, v + k);
+            n.has_props = k > 0;
+            break;
+        }
+        case SPA_PROP_mute:
+            if (spa_pod_get_bool(&p->value, &b) == 0) n.mute = b;
+            break;
+        default:
+            break;
+        }
+    }
+    if (n.held) hold_volume(n, true);  // a new setting: the stream recomputes its soft volume from it
+    if (n.id == sink_node_ && n.has_props) {
+        float sum = 0;
+        for (float x : n.volumes) sum += x;
+        gain_.store(n.mute ? 0.0f : sum / n.volumes.size());
+    }
+}
+
+void PwAudio::on_default(const char *key, const char *value) {
+    if (!key || !strcmp(key, "default.audio.sink")) default_sink_ = json_name(value);
+}
+
+// docs/LINUX_PORT.md 1.4: an app's stream applies its volume before its
+// output ports, so THX would get quieter input. While the stream plays into
+// openTHX (from its first link, before its THX pipe opens), its softVolumes
+// stay at 1 and the engine applies channelVolumes after THX.
+// Unequal channel volumes (balance) are left to the stream.
+void PwAudio::hold_volume(Node &n, bool hold) {
+    n.held = hold;
+    if (!n.has_props || n.volumes.empty()) return;
+    bool equal = std::all_of(n.volumes.begin(), n.volumes.end(), [&](float x) { return x == n.volumes[0]; });
+    std::vector<float> want = hold && equal ? std::vector<float>(n.volumes.size(), 1.0f) : n.volumes;
+    bool want_mute = hold && equal ? false : n.mute;
+    std::string key = std::string(hold ? "h" : "r") + (n.mute ? "m" : "") +
+                      std::string((const char *)n.volumes.data(), n.volumes.size() * sizeof(float));
+    if (key == n.sent) return;
+    n.sent = key;
+    uint8_t buf[1024];
+    spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+    spa_pod_frame f;
+    spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
+    spa_pod_builder_prop(&b, SPA_PROP_softVolumes, 0);
+    spa_pod_builder_array(&b, sizeof(float), SPA_TYPE_Float, (uint32_t)want.size(), want.data());
+    spa_pod_builder_prop(&b, SPA_PROP_softMute, 0);
+    spa_pod_builder_bool(&b, want_mute);
+    pw_node_set_param((pw_node *)n.proxy, SPA_PARAM_Props, 0, (spa_pod *)spa_pod_builder_pop(&b, &f));
+}
+
+void PwAudio::set_default_sink(const std::string &name) {
+    if (!metadata_) return;
+    std::string v = "{ \"name\": \"" + name + "\" }";
+    pw_metadata_set_property(metadata_, PW_ID_CORE, "default.configured.audio.sink", "Spa:String:JSON", v.c_str());
+}
+
+uint32_t PwAudio::find_port(uint32_t node, bool output, const std::string &channel) const {
+    for (auto &[id, p] : ports_)
+        if (p.node == node && p.output == output && !p.monitor && p.channel == channel) return id;
+    return 0;
+}
+
+void PwAudio::make_link(uint32_t out_port, uint32_t in_port) {
+    for (auto &[id, l] : links_)
+        if (l.out_port == out_port && l.in_port == in_port) return;
+    auto key = std::make_pair(out_port, in_port);
+    if (my_links_.count(key)) return;
+    std::string o = std::to_string(out_port), i = std::to_string(in_port);
+    pw_properties *p = pw_properties_new(PW_KEY_LINK_OUTPUT_PORT, o.c_str(), PW_KEY_LINK_INPUT_PORT, i.c_str(),
+                                         PW_KEY_LINK_OUTPUT_NODE, std::to_string(ports_.at(out_port).node).c_str(),
+                                         PW_KEY_LINK_INPUT_NODE, std::to_string(ports_.at(in_port).node).c_str(),
+                                         PW_KEY_OBJECT_LINGER, "false", nullptr);
+    pw_proxy *proxy = (pw_proxy *)pw_core_create_object(core_, "link-factory", PW_TYPE_INTERFACE_Link, PW_VERSION_LINK, &p->dict, 0);
+    pw_properties_free(p);
+    if (proxy) my_links_[key] = {proxy, now_ms()};
+}
+
+// Make the links openTHX needs and drop the ones it no longer does: each
+// tapped app's channels to the filter, the filter to the headphones.
+void PwAudio::reconcile() {
+    if (!filter_node_) {
+        uint32_t id = pw_filter_get_node_id(filter_);
+        if (id != SPA_ID_INVALID) filter_node_ = id;
+    }
+    if (!hp_node_) {  // the headphones came back
+        for (auto &[id, n] : nodes_)
+            if (n->media_class == "Audio/Sink" && n->name == hp_name_) hp_node_ = id;
+    }
+    for (auto it = my_links_.begin(); it != my_links_.end();) {
+        bool ports = ports_.count(it->first.first) && ports_.count(it->first.second);
+        bool made = std::any_of(links_.begin(), links_.end(), [&](auto &l) {
+            return l.second.out_port == it->first.first && l.second.in_port == it->first.second;
+        });
+        if (!ports || (!made && now_ms() - it->second.made > 3000)) {  // gone, or failed: retried below
+            pw_proxy_destroy(it->second.proxy);
+            it = my_links_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (!filter_node_) return;
+    if (hp_node_)
+        for (int c = 0; c < 2; c++) {
+            uint32_t o = find_port(filter_node_, true, kPos[c]), i = find_port(hp_node_, false, kPos[c]);
+            if (o && i) make_link(o, i);
+        }
+    // Only apps still playing into openTHX: a stream going away drops its
+    // links to the sink before its ports.
+    std::vector<uint32_t> on_sink;
+    for (auto &[id, l] : links_) {
+        auto in = ports_.find(l.in_port), out = ports_.find(l.out_port);
+        if (in != ports_.end() && out != ports_.end() && in->second.node == sink_node_) on_sink.push_back(out->second.node);
+    }
+    // Released 200 ms after the stream left openTHX: moved to another
+    // output. A stream being torn down is gone by then.
+    for (auto &[id, n] : nodes_) {
+        bool on = n->media_class == "Stream/Output/Audio" && std::count(on_sink.begin(), on_sink.end(), id);
+        n->off_sink = on ? 0 : n->off_sink ? n->off_sink : now_ms();
+        if (on && !n->held) hold_volume(*n, true);
+        if (!on && n->held && now_ms() - n->off_sink >= 200) hold_volume(*n, false);
+    }
+    for (auto &t : taps_)
+        for (int c = 0; c < kChannels && std::count(on_sink.begin(), on_sink.end(), t->node); c++) {
+            uint32_t o = find_port(t->node, true, kPos[c]), i = 0;
+            for (auto &[id, p] : ports_)
+                if (p.node == filter_node_ && !p.output && p.name == t->port_name[c]) i = id;
+            if (o && i) make_link(o, i);
+        }
+}
+
+// ---------------------------------------------------------------- apps
+
+// docs/LINUX_PORT.md section 4: Wine and Proton games by their Windows exe,
+// so games.txt and app modes carry over; native apps by their binary,
+// mapped through profiles/linux_aliases.txt.
+std::string PwAudio::app_exe(const Node &n) const {
+    auto get = [&](const char *k) {
+        auto it = n.props.find(k);
+        return it == n.props.end() ? std::string() : it->second;
+    };
+    std::string bin = get(PW_KEY_APP_PROCESS_BINARY), pid = get(PW_KEY_APP_PROCESS_ID);
+    if (ends_with_nocase(bin, ".exe")) return bin;
+    if (!pid.empty() && (bin.empty() || bin.find("wine") != std::string::npos || bin.find("preloader") != std::string::npos)) {
+        std::string cmd;
+        if (FILE *f = fopen(("/proc/" + pid + "/cmdline").c_str(), "rb")) {
+            char tmp[4096];
+            size_t got = fread(tmp, 1, sizeof(tmp), f);
+            cmd.assign(tmp, got);
+            fclose(f);
+        }
+        for (size_t at = 0; at < cmd.size();) {
+            std::string arg = cmd.c_str() + at;
+            at += arg.size() + 1;
+            if (ends_with_nocase(arg, ".exe")) return arg.substr(arg.find_last_of("\\/") + 1);
+        }
+    }
+    auto alias = aliases_.find(bin);
+    if (alias != aliases_.end()) return alias->second;
+    if (!bin.empty()) return bin;
+    std::string name = get(PW_KEY_APP_NAME);
+    return name.empty() ? n.name : name;
+}
+
+std::vector<AppSession> PwAudio::apps() {
+    std::vector<AppSession> list;
+    pw_thread_loop_lock(loop_);
+    reconcile();
+    std::vector<uint32_t> seen;
+    for (auto &[id, l] : links_) {
+        auto in = ports_.find(l.in_port), out = ports_.find(l.out_port);
+        if (!sink_node_ || in == ports_.end() || out == ports_.end() || in->second.node != sink_node_) continue;
+        auto n = nodes_.find(out->second.node);
+        if (n == nodes_.end() || n->second->media_class != "Stream/Output/Audio") continue;
+        if (std::find(seen.begin(), seen.end(), n->first) != seen.end()) continue;
+        seen.push_back(n->first);
+        Node &node = *n->second;
+        AppSession a;
+        a.pid = node.id;
+        a.exe = app_exe(node);
+        auto t = node.props.find(PW_KEY_APP_NAME);
+        a.title = t == node.props.end() ? "" : t->second;
+        bool equal = std::all_of(node.volumes.begin(), node.volumes.end(), [&](float x) { return x == node.volumes[0]; });
+        a.volume = node.mute ? 0.0f : !node.volumes.empty() && equal ? node.volumes[0] : 1.0f;
+        a.capture_gain = 1;  // softVolumes held at 1: nothing to undo
+        a.active = node.running;
+        list.push_back(a);
+    }
+    pw_thread_loop_unlock(loop_);
+    return list;
+}
+
+std::unique_ptr<ThxBackend> PwAudio::make_thx() { return std::make_unique<ThxRemote>(host_); }
+
+std::unique_ptr<AppPipe> PwAudio::open_capture(const AppSession &app, int channels) {
+    if (channels != kChannels) return nullptr;
+    auto t = std::make_shared<Tap>();
+    t->node = app.pid;
+    pw_thread_loop_lock(loop_);
+    int slot = -1;
+    for (int i = 0; i < kMaxTaps && slot < 0; i++)
+        if (!slots_[i].load()) slot = i;
+    bool ok = slot >= 0 && nodes_.count(app.pid);
+    for (int c = 0; c < kChannels && ok; c++) {
+        t->port_name[c] = "app" + std::to_string(app.pid) + "_" + kPos[c];
+        t->port[c] = pw_filter_add_port(filter_, PW_DIRECTION_INPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(int),
+                                        pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio", PW_KEY_PORT_NAME,
+                                                          t->port_name[c].c_str(), PW_KEY_AUDIO_CHANNEL, kPos[c], nullptr),
+                                        nullptr, 0);
+        ok = t->port[c] != nullptr;
+    }
+    if (!ok) {
+        for (void *p : t->port)
+            if (p) pw_filter_remove_port(p);
+        pw_thread_loop_unlock(loop_);
+        return nullptr;
+    }
+    t->running.store(nodes_[app.pid]->running);
+    taps_.push_back(t);
+    slots_[slot].store(t.get());
+    reconcile();
+    pw_thread_loop_unlock(loop_);
+    auto p = std::make_unique<TapPipe>();
+    p->tap = t;
+    p->on_close = [this, t] { close_tap(t); };
+    return p;
+}
+
+void PwAudio::close_tap(const std::shared_ptr<Tap> &t) {
+    if (!loop_) return;
+    pw_thread_loop_lock(loop_);
+    for (auto &s : slots_)
+        if (s.load() == t.get()) s.store(nullptr);
+    while (in_process_.load()) std::this_thread::yield();  // the data thread is done with it
+    for (void *p : t->port)
+        if (p) pw_filter_remove_port(p);
+    taps_.erase(std::remove(taps_.begin(), taps_.end(), t), taps_.end());
+    reconcile();
+    pw_thread_loop_unlock(loop_);
+}
+
+void PwAudio::set_output(bool thx) {
+    if (thx || !loop_) return;  // no real THX on Linux
+    pw_thread_loop_lock(loop_);
+    set_default_sink(kSinkName);
+    pw_thread_loop_unlock(loop_);
+}
+
+void PwAudio::update_state(State &st) {
+    std::vector<std::string> outputs;
+    std::string hp, def;
+    pw_thread_loop_lock(loop_);
+    for (auto &[id, n] : nodes_)
+        if (n->media_class == "Audio/Sink" && id != sink_node_) outputs.push_back(n->desc.empty() ? n->name : n->desc);
+    if (hp_node_) hp = nodes_[hp_node_]->desc;
+    for (auto &[id, n] : nodes_)
+        if (n->name == default_sink_) def = n->desc;
+    bool on_openthx = default_sink_ == kSinkName;
+    pw_thread_loop_unlock(loop_);
+    std::lock_guard<std::mutex> g(st.lock);
+    st.mode = on_openthx ? (st.bypass ? "bypass" : "openthx") : "other";
+    st.input_name = "openTHX";
+    st.output_name = hp;
+    st.default_output = def;
+    st.outputs = outputs;
+    st.cable_channels = kChannels;
+    st.thx_available = false;
+    st.gain = gain_.load();
+    st.underruns = underruns.load();
+    st.glitches = glitches.load();
+}
+
+// ---------------------------------------------------------------- data thread
+
+// Real time: append each app's quantum to its ring, play a quantum of the
+// mix, wake the worker. Never waits on the worker or Wine.
+void PwAudio::on_process(spa_io_position *pos) {
+    uint32_t n = pos->clock.duration;
+    rate.store(pos->clock.rate.denom, std::memory_order_relaxed);
+    if (n <= kMaxQuantum) {
+        in_process_.store(true);
+        for (auto &s : slots_) {
+            Tap *t = s.load();
+            if (!t || !t->running.load(std::memory_order_relaxed)) continue;
+            for (int c = 0; c < kChannels; c++) {
+                const float *b = (const float *)pw_filter_get_dsp_buffer(t->port[c], n);
+                for (uint32_t f = 0; f < n; f++) scratch_[f * kChannels + c] = b ? b[f] : 0.0f;
+            }
+            if (!t->ring.push(scratch_.data(), (size_t)n * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);  // audio lost
+        }
+        in_process_.store(false);
+
+        float *l = (float *)pw_filter_get_dsp_buffer(out_port_[0], n), *r = (float *)pw_filter_get_dsp_buffer(out_port_[1], n);
+        size_t want = (size_t)n * 2, have = out.size();
+        // One block primed (docs 1.6), so a late reply from Wine is not an underrun.
+        if (!primed_ && have >= want + kBlock * 2) {
+            primed_ = true;
+            // Audio back within 200 ms of running short: the worker was late
+            // (not an app that stopped).
+            if (short_at_ && frames_ - short_at_ < (uint64_t)kRate / 5) underruns.fetch_add(1, std::memory_order_relaxed);
+            short_at_ = 0;
+        }
+        if (primed_ && have > want + (size_t)kBlock * 2 * 10) {  // > 100 ms queued, as on Windows
+            out.pop(nullptr, have - want - (size_t)kBlock * 2 * 2);
+            glitches.fetch_add(1, std::memory_order_relaxed);
+        }
+        // Short of a quantum (an app stopped, or the worker is late): play
+        // what there is, then silence, and prime again.
+        size_t got = primed_ ? out.pop(scratch_.data(), want) : 0;
+        std::fill(scratch_.begin() + got, scratch_.begin() + want, 0.0f);
+        for (uint32_t f = 0; f < n; f++) {
+            if (l) l[f] = scratch_[f * 2];
+            if (r) r[f] = scratch_[f * 2 + 1];
+        }
+        if (primed_ && got < want) {
+            primed_ = false;
+            short_at_ = frames_;
+        }
+        frames_ += n;
+    }
+    uint64_t one = 1;
+    if (write(wake_fd, &one, sizeof(one)) < 0) {
+    }
+}
+
+}  // namespace openthx

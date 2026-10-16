@@ -447,6 +447,115 @@ No change on Windows: `engine/build.cmd` only adds the host; the engine,
 `test_offline.exe` and `test_multi.exe` sources are untouched;
 `test_presets.exe` passes.
 
+## Result of milestone M3 (2026-10-16): Mode A done, L2 and L3 pass in WSL2
+
+- `engine/linux/pw_backend.{h,cpp}` (`PwAudio`, the `AudioBackend`):
+  sections 1.3-1.6 as planned. The null sink `openthx` ("openTHX", 8 ch
+  FL FR FC LFE RL RR SL SR, 48 kHz, `object.linger=false`,
+  `priority.driver=1`) becomes `default.configured.audio.sink`; on exit the
+  default goes back to the headphones. The `openthx-engine` `pw_filter` (no
+  media.class, `node.autoconnect=false`, `node.latency=480/48000`,
+  `RT_PROCESS`) has two output ports linked to the headphones and gets 8
+  input ports per `Stream/Output/Audio` node linked to the sink, linked from
+  the app's output ports by `audio.channel`. The engine makes and drops these
+  links itself (link-factory) from the registry. One THX instance per app
+  stream: an `AppSession`'s pid is the stream's node id on Linux.
+- `engine/linux/tap.{h,cpp}`: the lock-free rings between the data thread and
+  the worker (2 s per app while THX starts, 0.5 s of output) and `TapPipe`.
+  The data thread only copies: each app's quantum into its ring (only while
+  its node runs, so a paused app's pipe closes after 10 s as on Windows), a
+  quantum of the mix out (one 480 block primed; over 100 ms queued is trimmed
+  as on Windows), and an eventfd to wake the worker.
+- `engine/linux/main.cpp` -> `engine/linux/openthx-engine`: starts the Wine
+  host, then the core's steps on the worker thread in the Windows order;
+  `--profiles --profile --out --port --thxhost --dll --razer --verbose`
+  (`--out`: node.name or part of the description; default `output.txt`, else
+  the default output). Control protocol unchanged. Logs underruns and
+  glitches when they change, and a graph rate other than 48 kHz.
+- App names (section 4): `application.process.binary` ending in `.exe` is
+  used as is; for Wine/Proton (`wine*`, `*preloader`) the first `.exe`
+  argument in `/proc/<pid>/cmdline`; else `profiles/linux_aliases.txt`
+  (`binary=Exe.exe`), the binary, `application.name`.
+- Volume (1.4, spike S5): while a stream plays into openTHX (from its first
+  link, before its THX pipe exists) its `softVolumes` are held at 1 and
+  `softMute` off; the engine applies `channelVolumes` (0 when muted) after
+  THX with the core's ramp. **Finding:** a stream reports
+  `softVolumes = 1.0` while it applies `channelVolumes` (it never had its own
+  soft volume), so the reported value cannot show whether the hold is in
+  place; the engine sends the hold whenever `channelVolumes` or `mute`
+  change. An explicit `softVolumes` does take effect (checked with `pw-cli`
+  on its own). 200 ms after a stream leaves openTHX (moved to another
+  output) its own volume is given back. Unequal channel volumes (balance)
+  are left to the stream. openTHX's sink volume (the system volume) scales
+  the mix in the engine instead of being mirrored onto the headphones'
+  device volume as on Windows; it is 1.0 (bit-exact) by default.
+- `engine/linux/conf/openthx-upmix.conf`: `channelmix.upmix = false` for
+  `client.conf.d/` and `pipewire-pulse.conf.d/`, so stereo reaches THX as
+  stereo (section 1.3 point 4).
+- Tests: `engine/linux/test_l2` (L2 harness: tap ring, core, Wine host),
+  `engine/linux/test_pw` (player/recorder in place of `pw-cat`/`pw-record`:
+  raw f32, exact channel positions, `application.process.binary`,
+  `state.restore-props=false` so WirePlumber does not carry volumes between
+  tests), `tools/linux_m3/run_l2.sh`, `run_l3.sh`, `l3_compare.py`.
+
+Results in Arch WSL2 (wine-11.19, PipeWire 1.6.9, WirePlumber 0.5.18; no
+sound card, so a 2-channel null sink `test-hp` with `priority.driver=2000`
+stands in for the headphones):
+
+| Test | Result |
+|---|---|
+| L2: the 12 Windows `OPENTHX_DUMP` sessions of `make_reference.py --live` (6 signals x Stereo, THX Spatial Audio; 2 and 8 ch) through the Linux path, quanta 128/256/333/480/1024/2048 | 72/72 byte-identical to the Windows engine's mix |
+| L3 input: loud noise, quiet music, transients, mono (L=R), silence/reset, 7.1, as Game71.exe | 6/6 THX input = source, and = the Windows engine's dump of the same signal |
+| L3 layouts Windows has no capture of: 1-ch mono, 5.1 side, 5.1 back | mono to FL+FR at full level; 5.1 side to FL FR FC LFE . . SL SR; 5.1 back to FL FR FC LFE RL RR . . (the 0x63F cable's positions) |
+| L3 app volume 0.5 (and 0.25 by hand) | THX input = full-level source for the whole stream; headphones = THX output x volume, byte for byte |
+| L3 two apps at once (stereo + 7.1) | one THX instance each, each gets only its own audio |
+| L3 app moved to the headphones while playing | its own volume is back (softVolumes = channelVolumes) |
+| Live output (L4-style, every case above) | the stand-in headphones get exactly the THX output as mixed (0 + x * volume), contiguous, no lost audio |
+| 44.1 kHz app | resampled by PipeWire to 48 kHz before openTHX (486k frames for 480k); not bit-exact by nature |
+| M2 L1 regression (S1 kit) | 7/7 |
+
+L2 detail: the Windows engine's mix of one app at full volume is
+`0 + x * 1`, which turns THX's `-0.0` into `+0.0`; the reference is the
+dumped THX output put through that, not the raw dump (14 such samples in
+one stereo session, none in spatial).
+
+Live output against the Windows engine's output (true L4) is not comparable
+yet: THX works in 480-frame blocks, and the test signals started at frame
+128-416 of the first block here against 64 on Windows. L4 needs playback
+aligned to THX's blocks (M4).
+
+Known, for M4:
+- One underrun per app start, in silence before its first sound: the worker
+  blocks on THX's START (6-35 ms) with one 10 ms block primed. Section 2.1's
+  START on a setup thread in the host fixes it.
+- The core's mixer calls THX per app, one IPC round trip each, not one
+  `PROCESS_BATCH` per period (M2 measured 4 instances serially over the 2 ms
+  target either way; batching and parallel host threads go together in M4).
+- When an app changes its volume while playing, THX gets the stream's new
+  soft volume for the moments until the hold is sent again (one Props round
+  trip); the engine applies the new volume too.
+- Audio an app plays before the engine's links to it exist (its first
+  milliseconds) reaches only the null sink. Not seen in the tests.
+- With the default output set to anything but openTHX, mode is "other" and
+  the core stops processing, also for apps routed to openTHX by hand.
+
+Only on a real Arch install with the headphones: a real device driving the
+graph at 48 kHz (BT A2DP may run at 44.1 kHz: Mode B, M5), RT scheduling
+(rtkit) and xruns, latency, pipewire-pulse apps (Spotify, TIDAL, browsers):
+the upmix drop-in and the volume hold for pulse streams (pipewire-pulse is
+not installed in WSL), Flatpak and Proton app names, the system volume keys,
+L4 aligned, L6, listening.
+
+WSL2 test setup (kept): `pipewire` and `wireplumber` installed from the Arch
+repos (approved), run as root with `systemd-run --user --unit=othx-pipewire
+pipewire` and `--unit=othx-wireplumber wireplumber` (the packaged user units
+refuse root), `openthx-upmix.conf` in `~/.config/pipewire/client.conf.d/`,
+`test-hp` created by `run_l3.sh`.
+
+Windows unchanged: no core or Windows source changed; `engine/build.cmd`
+builds (engine linked to a scratch path while the live engine runs) and
+`test_presets.exe` passes.
+
 ## Result of milestone M6 (2026-10-16): app side done, needs the M3 engine and Arch to verify
 
 - `app/lib/engine.dart`: on Linux the app finds the engine at
