@@ -86,12 +86,12 @@ for sig in loud_noise quiet_music transients mono silence_reset surround_71; do
     r=$(cmp_py same "$dump.in.f32" "$tch" "$kit/in/$sig.f32" "$ch"); result $? "$sig ${ch}ch input = source" "THX got $tch ch, $r"
     win=$(cmp_py find "$dump.in.f32" "$tch" "$kit/dump"); result $? "$sig ${ch}ch input = Windows dump" "$win"
     r=$(cmp_py mix "$work/$sig.rec.f32" "$dump.out.f32"); result $? "$sig headphones = THX output mixed" "$r"
-    # The engine plays Game71.exe in THX Spatial Audio (not in apps.txt): the
-    # Windows session of that mode is the later one in its log.
+    # The engine plays Game71.exe in Stereo (not in apps.txt): the Windows
+    # session of that mode is the earlier one in its log.
     w=""
     for s in $win; do
         p=${s%.in.f32}; p=${p##*.}
-        [ -z "$w" ] || [ "$(grep -n "(pid $p)" "$kit/dump/engine.log" | head -1 | cut -d: -f1)" -gt \
+        [ -z "$w" ] || [ "$(grep -n "(pid $p)" "$kit/dump/engine.log" | head -1 | cut -d: -f1)" -lt \
             "$(grep -n "(pid ${w##*.})" "$kit/dump/engine.log" | head -1 | cut -d: -f1)" ] && w=${s%.in.f32}
     done
     # THX works in 480-frame blocks: its output can only match when the signal
@@ -120,7 +120,8 @@ r=$(cmp_py same "$dump.in.f32" "$(thx_ch "$dump")" "$kit/in/loud_noise.f32" 2); 
 r=$(cmp_py mix "$work/volume.rec.f32" "$dump.out.f32" 0.5); result $? "app volume 0.5: headphones = THX output x 0.5" "$r"
 
 # Two apps at once: each THX instance gets its own app only (unmixed).
-before=$(ls "$work/dump/"*.in.f32 | wc -l)
+# Counted in the engine's log: PipeWire reuses node ids, so a dump file can be overwritten.
+before=$(grep -c " playing (" "$work/engine.log")
 "$engine/linux/test_pw" play "$kit/in/quiet_music.f32" 2 --binary Spotify.exe --name Spotify 2>/dev/null &
 other=$!
 "$engine/linux/test_pw" play "$kit/in/surround_71.f32" 8 --binary Game71.exe --name Game71 2>/dev/null
@@ -131,7 +132,8 @@ for app in Spotify.exe:quiet_music:2 Game71.exe:surround_71:8; do
     d=$(ls -t "$work/dump/$exe".*.in.f32 | head -1)
     r=$(cmp_py same "$d" "$ch" "$kit/in/$sig.f32" "$ch"); result $? "two apps: $exe gets only its own audio" "$r"
 done
-[ "$(ls "$work/dump/"*.in.f32 | wc -l)" = $((before + 2)) ]; result $? "two apps: one THX instance each" "$(ls "$work/dump/"*.in.f32 | wc -l) dumps"
+n=$(( $(grep -c " playing (" "$work/engine.log") - before ))
+[ $n = 2 ]; result $? "two apps: one THX instance each" "$n pipes opened"
 
 # Moved to the headphones while playing: the stream applies its own volume again.
 "$engine/linux/test_pw" play "$kit/in/loud_noise.f32" 2 --binary Game71.exe --name Game71 --volume 0.5 2>/dev/null &

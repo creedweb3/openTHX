@@ -40,6 +40,9 @@ for ((i = 0; i < n; i++)); do
     ch=$(( $(stat -c %s "$in") / $(stat -c %s "$want") * 2 ))
     for q in $quanta; do
         rm -rf "$work/profiles" && cp -r "$profiles" "$work/profiles"
+        # The device and comm settings of the kit the dumps belong to: the
+        # Windows engine rewrites profiles/ as it is used.
+        for b in device comm; do [ -f "$dump/../$b.pb" ] && cp "$dump/../$b.pb" "$work/profiles/"; done
         if "$engine/linux/test_l2" "$work/profiles" "$exe" "$mode" "$in" "$ch" "$work/out.f32" "$q" "$want" 2>"$work/err"; then
             pass=$((pass+1)); echo "PASS $s $mode ${ch}ch quantum $q"
         else

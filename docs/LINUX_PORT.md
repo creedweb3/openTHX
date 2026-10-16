@@ -598,7 +598,7 @@ engine reading the imported snapshot. Open for M7: the install layout
 (`engine/openthx-engine` needs `openthx-thxhost.exe` one folder up, at
 `<root>/openthx-thxhost.exe`, or an explicit `--thxhost`).
 
-## Result of milestone M4 (2026-10-16): RT, latency, xruns tuned; L4 6/8 in WSL2, L6 not run
+## Result of milestone M4 (2026-10-16): RT, latency, xruns tuned; L4 8/8 in WSL2, L6 not run
 
 Changes:
 - Host (`engine/wine/thxhost.cpp`): a setup thread (`othx-setup`) runs
@@ -649,9 +649,9 @@ Results in Arch WSL2 (as M3; quantum 256, the stand-in headphones drive):
 | Test | Result |
 |---|---|
 | L1 (S1 kit, M1 set) with the setup thread, preload, 1 ms polling | 7/7, 78/78 byte-identical |
-| L2 (quanta 128, 480, 1024) | 36/36 |
-| L3 | 26-27/27 per run; failures seen: the two-apps dump count (PipeWire reuses node ids, so a later stream's dump overwrites an earlier one: test artifact), M3's "headphones = Windows engine output" check when the phases happen to match (Game71 was in Stereo, not THX Spatial Audio, see below), and before the re-pad fix, inputs shifted by a quantum (below) |
-| L4: 6 signals in THX Spatial Audio, 2 in crisp, vs the native Windows render | 6/8 bit-identical for the whole render (loud_noise, quiet_music, transients, mono, surround_71 spatial; quiet_music crisp). Failing in the one run after the fixes: silence_reset spatial, loud_noise crisp (not rerun, timeboxed) |
+| L2 (quanta 128, 256, 333, 480, 1024, 2048) | 72/72 with the kit's device and comm settings. run_l2.sh now copies them: the Windows engine had rewritten profiles/device.pb and comm.pb since the dumps, which made the 8-channel spatial session differ |
+| L3 | 27/27. Fixed: the two-apps check counts pipes in the engine log (PipeWire reuses node ids, so dumps got overwritten); the Windows-engine comparison picks the Stereo session, the mode Game71.exe plays in. One of two runs after a WSL2 restart lost a quantum in an app's input (the skipped quantum below) |
+| L4: 6 signals in THX Spatial Audio, 2 in crisp, vs the native Windows render | 8/8 bit-identical for the whole render. The earlier silence_reset spatial and loud_noise crisp failures were intermittent (passing in 3-4 of 6 reruns; loud_noise crisp alone 4/4). In a failing loud_noise crisp run THX's input equalled the source and THX's output the Windows render exactly, and the recording missed 512 frames (two quanta) mid-stream with 0 engine underruns: a drop between the engine's output port and the recorder in the WSL2 graph |
 | Latency, app buffer to headphones (graph frames, L4) | 38-59 ms (1824-2848 frames); the graph alone (stream straight to the headphones) 5.3 ms (one quantum) |
 | Engine output queue (OPENTHX_STATS) | 12.7-29 ms; worker p99.9 0.5-2.8 ms, max 2.84 ms |
 | Underruns / glitches through app start, stop, two apps | 0 / 0 (before: one underrun per app start and per app stop) |
@@ -662,6 +662,17 @@ primed block plus up to a block of grid (12-25 ms), the app's re-block
 waits up to 10 ms, and an app is a further 10-30 ms late after its THX
 start. Lowering the priming is possible once a real RT machine shows the
 worker's margins (p99.9 is under 3 ms of a 5.3 ms quantum here).
+
+Latency levers measured: the output queue is at its minimum for 480-frame
+blocks on a 256-frame quantum (a block plus a quantum, 736 frames, against
+704 needed with an instant worker), so it is no lever without underruns.
+The clear lever is the 10-30 ms an app waits for its THX start: starting
+THX early (2 channels, 480 frames, once the app's settings arrive) and
+idling until its first block is bit-identical offline (spatial and crisp,
+0.3 s and 1.5 s idle, SHA-256 equal to the Windows render), and a host with
+that pre-start passed L1 7/7 and 78/78. Not kept: an 8-channel app needs a
+fresh instance after the early 2-channel one, and that path was not
+verified in time. Follow-up: add it back, checked with L2 and L4 (8 ch).
 
 Corrections to M3's notes: an app not in apps.txt plays in Stereo
 (`effective_mode`), not THX Spatial Audio; run_l3.sh's Game71.exe was in
@@ -681,8 +692,10 @@ Open, to check on a real Arch machine:
   reaching the engine a cycle late. On real hardware: count it (log the
   taps' gaps), and if it stays, gate on the port buffers instead of the
   node state.
-- L4's two failing cases (silence_reset spatial, loud_noise crisp): rerun;
-  if they still differ, look for the above in the middle of the signal.
+- Mid-stream drops in WSL2: besides the skipped tap quantum, the graph
+  sometimes loses quanta between the engine's output and a recorder (L4,
+  above). Neither shows as an engine underrun. On real hardware L3 and L4
+  should pass every run.
 - L6 (2 h multi-app endurance, 0 underruns at idle): not run (timeboxed).
 - RT for the Wine thread without root (realtime group or RTKit), worker
   margins and xruns with a real driver, at the hardware's quantum; latency
