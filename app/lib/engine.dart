@@ -434,13 +434,9 @@ WantedBy=default.target
     return r.exitCode == 0 ? null : 'Windows did not accept the 7.1 format (exit ${r.exitCode})';
   }
 
-  /// Play to another device: saved for next time, and the engine restarts on it.
-  Future<void> setOutput(String device) async {
-    final root = _findRoot();
-    if (root == null) return;
-    File('$root${Platform.pathSeparator}profiles${Platform.pathSeparator}output.txt').writeAsStringSync(device);
-    await _restartEngine();
-  }
+  /// Play to another device. The engine switches live and saves it for next
+  /// time (profiles/output.txt).
+  void setOutput(String device) => _send({'cmd': 'set_output', 'name': device});
 
   /// Start a fresh engine, e.g. after its files or devices were fixed.
   Future<void> restartEngine() => _restartEngine();

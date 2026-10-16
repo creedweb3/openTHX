@@ -171,6 +171,15 @@ bool open_stream(IMMDevice *dev, Stream &s, const char *what, bool render) {
     return true;
 }
 
+void close_stream(Stream &s) {
+    if (s.client) s.client->Stop();
+    if (s.render) s.render->Release();
+    if (s.capture) s.capture->Release();
+    if (s.client) s.client->Release();
+    if (s.event) CloseHandle(s.event);
+    s = Stream();
+}
+
 // Move queued stereo frames into a render stream. Returns false on underrun.
 bool feed(Stream &s) {
     UINT32 pad = 0;
@@ -389,6 +398,16 @@ struct HeadphoneMeter {
         return true;
     }
 
+    void close() {
+        if (client) client->Stop();
+        if (capture) capture->Release();
+        if (client) client->Release();
+        client = nullptr;
+        capture = nullptr;
+        mean_square = 0;
+        peak = 0;
+    }
+
     // Peak decays over ~0.3 s; loudness is a 3 s running mean square.
     void poll(State &st) {
         if (!capture) return;
@@ -419,6 +438,80 @@ struct HeadphoneMeter {
         st.hp_rms_db = (float)(10 * log10(mean_square + 1e-12));
     }
 };
+
+// The headphones: render stream, loopback meter and volume of one device.
+// Replaced as a whole when the user picks another device or this one goes
+// away; the apps' captures and THX instances are not touched.
+struct Output {
+    Stream ren;
+    HeadphoneMeter meter;
+    IAudioEndpointVolume *volume = nullptr;
+    std::string name;
+    ThxMfxResampler resample[2];  // THX's MFX resampler, one per ear, when the device is not at 48 kHz
+    int block = kBlock;           // frames per 10 ms block at the device rate, as the MFX computes it
+
+    bool open(IMMDevice *dev, const std::string &device_name, HMODULE dll) {
+        if (!open_stream(dev, ren, "output", true)) {
+            close();
+            return false;
+        }
+        name = device_name;
+        dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&volume);
+        if (!meter.open(dev)) fprintf(stderr, "openthx: headphone level meter unavailable\n");
+        block = (int)((float)ren.rate / 100.0 + 0.5);
+        if (ren.rate != kRate) {
+            std::vector<float> table(ThxMfxResampler::kTable);
+            bool exact = thx_mfx_table_from_dll(dll, kRate, table.data());
+            for (auto &r : resample) r.init(kRate, exact ? table.data() : nullptr);
+            fprintf(stderr, "openthx: output at %d Hz through THX's resampler (%s table)\n", ren.rate, exact ? "DLL" : "formula");
+        }
+        ren.client->Start();
+        return true;
+    }
+
+    void close() {
+        close_stream(ren);
+        meter.close();
+        if (volume) volume->Release();
+        volume = nullptr;
+        name.clear();
+    }
+};
+
+// "Headphones (Px7 S3 USB)" -> {"Headphones", "Px7 S3 USB"}.
+std::pair<std::string, std::string> split_device_name(const std::string &n) {
+    size_t open = n.find(" (");
+    if (open == std::string::npos) return {n, ""};
+    size_t close = n.rfind(')');
+    return {n.substr(0, open), n.substr(open + 2, close == std::string::npos || close < open ? std::string::npos : close - open - 2)};
+}
+
+// The device the user picked, when it is there: exact name, else the first
+// that contains it (output.txt and --out may hold part of a name).
+std::string find_output(const std::vector<std::string> &outs, const std::string &want) {
+    if (want.empty()) return "";
+    for (auto &o : outs)
+        if (o == want) return o;
+    for (auto &o : outs)
+        if (o.find(want) != std::string::npos) return o;
+    return "";
+}
+
+// Where to play while the device picked is missing: another entry of the
+// same headphones ("Headphones (Px7 S3)" over Bluetooth, "Headphones (Px7 S3
+// USB)" over USB), else Windows' default output when openTHX can play to it,
+// else the first device.
+std::string fallback_output(const std::vector<std::string> &outs, const std::string &want, const std::string &def) {
+    auto w = split_device_name(want);
+    for (auto &o : outs) {
+        auto c = split_device_name(o);
+        if (!w.second.empty() && !c.second.empty() && c.first == w.first &&
+            (c.second.rfind(w.second, 0) == 0 || w.second.rfind(c.second, 0) == 0))
+            return o;
+    }
+    if (std::find(outs.begin(), outs.end(), def) != outs.end()) return def;
+    return outs.empty() ? "" : outs.front();
+}
 
 // Per-app volume ordering. With real THX, Windows applies an app's own volume
 // (e.g. TIDAL's slider) after the THX effect, so THX always sees full-level
@@ -621,36 +714,12 @@ int main(int argc, char **argv) {
         auto saved = read_lines(join(profiles_dir, "output.txt"));
         if (!saved.empty()) out_name = saved.front();
     }
-    // The headphones: as asked, else Windows' default output if it is a real
-    // device, else the first real device.
-    IMMDevice *out_dev = out_name.empty() ? nullptr : find_device(en, eRender, widen(out_name), &st.output_name);
-    if (!out_dev && !out_name.empty()) fprintf(stderr, "openthx: output '%s' not found\n", out_name.c_str());
-    if (!out_dev) {
-        IMMDevice *def = nullptr;
-        std::string def_name;
-        if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &def))) {
-            IPropertyStore *props = nullptr;
-            PROPVARIANT pv;
-            PropVariantInit(&pv);
-            if (SUCCEEDED(def->OpenPropertyStore(STGM_READ, &props)) && SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) &&
-                pv.vt == VT_LPWSTR)
-                def_name = narrow(pv.pwszVal);
-            PropVariantClear(&pv);
-            if (props) props->Release();
-            def->Release();
-        }
-        std::string pick = std::find(st.outputs.begin(), st.outputs.end(), def_name) != st.outputs.end() ? def_name
-                           : st.outputs.empty()                                                       ? ""
-                                                                                                     : st.outputs.front();
-        if (!pick.empty()) out_dev = find_device(en, eRender, widen(pick), &st.output_name);
-    }
-    if (!cable_dev || !out_dev) {
-        fprintf(stderr, "openthx: output device '%s' not found\n", !cable_dev ? vol_name.c_str() : out_name.c_str());
+    if (!cable_dev) {
+        fprintf(stderr, "openthx: output device '%s' not found\n", vol_name.c_str());
         return relaunch_later(managed, 1);
     }
-    IAudioEndpointVolume *volume = nullptr, *out_volume = nullptr;
+    IAudioEndpointVolume *volume = nullptr;
     cable_dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&volume);
-    out_dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&out_volume);
     AppVolume app_volume;  // the app shown in the UI: the loudest one playing
     app_volume.open(cable_dev);
     IAudioSessionManager2 *sessions = app_volume.manager;
@@ -669,16 +738,13 @@ int main(int argc, char **argv) {
     }
     eng.channels = channels;
 
-    Stream ren;
-    if (!open_stream(out_dev, ren, "output", true)) return relaunch_later(managed, 1);
     audio.cable_id = device_id(cable_dev);
     if (IMMDevice *d = find_device(en, eRender, widen(thx_name))) audio.thx_id = device_id(d);
     {
         std::lock_guard<std::mutex> g(st.lock);
         st.thx_available = !audio.thx_id.empty();
     }
-    fprintf(stderr, "openthx: apps on %s -> THX -> %s%s\n", st.input_name.c_str(), st.output_name.c_str(),
-            st.thx_available ? " (compare with real THX available)" : "");
+    update_mode_from_default(en, st, audio.cable_id, audio.thx_id);
 
     // Load the DLL once up front, so a missing or different DLL is reported now.
     {
@@ -686,18 +752,49 @@ int main(int argc, char **argv) {
         probe.verbose = verbose;
         if (!probe.load(dll.c_str())) return 1;
     }
-    // THX's MFX resampler, one per ear, when the headphones run at another rate.
-    ThxMfxResampler resample[2];
-    const int out_block = (int)((float)ren.rate / 100.0 + 0.5);  // frames per 10 ms block, as the MFX computes it
-    std::vector<float> ear_in(kBlock), ear_out(out_block);
-    if (ren.rate != kRate) {
-        std::vector<float> table(ThxMfxResampler::kTable);
-        bool exact = thx_mfx_table_from_dll(GetModuleHandleW(dll.c_str()), kRate, table.data());
-        for (auto &r : resample) r.init(kRate, exact ? table.data() : nullptr);
-        fprintf(stderr, "openthx: output at %d Hz through THX's resampler (%s table)\n", ren.rate, exact ? "DLL" : "formula");
+    HMODULE dll_module = GetModuleHandleW(dll.c_str());  // stays loaded: its resampler table is read on every switch
+
+    // The headphones: the device picked (--out or output.txt) when it is
+    // there, else fallback_output. Switched live: by set_output from the app,
+    // to the fallback when the device goes away, and back when it returns.
+    std::string preferred = out_name;
+    auto hp = std::make_unique<Output>();
+    std::vector<float> ear_in(kBlock), ear_out;
+    std::string failed;  // a device that would not open; tried again after 3 s
+    ULONGLONG failed_at = 0;
+    // Open `name`, then close the device playing now, so the gap is only the
+    // new device's start. A failed open keeps the old device unless it is
+    // gone; "" closes it. Returns false when the open failed.
+    auto switch_output = [&](const std::string &name) {
+        auto next = std::make_unique<Output>();
+        IMMDevice *dev = name.empty() ? nullptr : find_device(en, eRender, widen(name));
+        bool ok = dev && next->open(dev, name, dll_module);
+        if (dev) dev->Release();
+        if (!ok && !name.empty()) {
+            fprintf(stderr, "openthx: cannot play to %s\n", name.c_str());
+            failed = name;
+            failed_at = GetTickCount64();
+            if (hp->ren.client && !hp->ren.lost) return false;
+        }
+        if (!hp->name.empty()) fprintf(stderr, "openthx: leaving %s\n", hp->name.c_str());
+        if (ok && next->ren.rate == hp->ren.rate && hp->ren.rate == kRate) next->ren.fifo.swap(hp->ren.fifo);  // keep what is queued
+        hp->close();
+        hp = std::move(next);
+        ear_out.resize(hp->block);
+        std::lock_guard<std::mutex> g(st.lock);
+        st.output_name = hp->name;
+        if (ok) fprintf(stderr, "openthx: apps on %s -> THX -> %s at %d Hz\n", st.input_name.c_str(), name.c_str(), hp->ren.rate);
+        return ok;
+    };
+    std::string first = find_output(st.outputs, preferred);
+    if (first.empty() && !preferred.empty()) fprintf(stderr, "openthx: output '%s' not found\n", preferred.c_str());
+    if (first.empty()) first = fallback_output(st.outputs, preferred, st.default_output);
+    if (!switch_output(first)) {
+        fprintf(stderr, "openthx: output device '%s' not found\n", out_name.c_str());
+        return relaunch_later(managed, 1);
     }
-    fprintf(stderr, "openthx: running, %d -> 2 channels per app, output %d Hz, control on 127.0.0.1:%d. Type 'quit' to stop.\n",
-            channels, ren.rate, port);
+    fprintf(stderr, "openthx: running, %d -> 2 channels per app, control on 127.0.0.1:%d%s. Type 'quit' to stop.\n", channels, port,
+            st.thx_available ? " (compare with real THX available)" : "");
 
     std::atomic<bool> quit{false};
     std::thread server([&]() { control_server(st, audio, port, quit); });
@@ -708,24 +805,32 @@ int main(int argc, char **argv) {
     });
 
     const size_t max_queue = (size_t)kBlock * 2 * 10;  // > 100 ms queued: the clocks drifted apart
-    int exit_code = 0;
-    HeadphoneMeter meter;
-    if (!meter.open(out_dev)) fprintf(stderr, "openthx: headphone level meter unavailable\n");
-    ren.client->Start();
+    HANDLE no_output = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // waited on while no device is open
     ULONGLONG last_default_check = 0, last_app_check = 0, last_helper_check = 0;
     while (!quit) {
-        if (ren.lost) {
-            // Streams on a vanished device never recover; exit so the app (or
-            // relaunch_later) starts a fresh engine on the devices there now.
-            fprintf(stderr, "openthx: audio device lost (output); exiting\n");
-            exit_code = 3;
-            break;
+        std::string picked;
+        {
+            std::lock_guard<std::mutex> g(st.lock);
+            picked.swap(st.pending_output);
         }
-        std::vector<HANDLE> events = {ren.event};
+        if (!picked.empty()) {  // set_output from the app: play there now, and next time
+            preferred = picked;
+            write_file(join(profiles_dir, "output.txt"), Blob(picked.begin(), picked.end()));
+            std::string now = find_output(st.outputs, picked);
+            if (!now.empty() && now != hp->name) switch_output(now);
+        }
+        if (hp->ren.lost) {
+            // Streams on a vanished device never recover; the next check
+            // picks where to play now.
+            fprintf(stderr, "openthx: audio device lost (%s)\n", hp->name.c_str());
+            switch_output("");
+            last_default_check = 0;
+        }
+        std::vector<HANDLE> events = {hp->ren.event ? hp->ren.event : no_output};
         for (auto &p : eng.pipes)
             if (auto *c = dynamic_cast<CapturePipe *>(p.get())) events.push_back(c->event);
         DWORD w = WaitForMultipleObjects((DWORD)std::min<size_t>(events.size(), MAXIMUM_WAIT_OBJECTS), events.data(), FALSE, 200);
-        meter.poll(st);
+        hp->meter.poll(st);
         if (GetTickCount64() - last_app_check > 50) {
             last_app_check = GetTickCount64();
             app_volume.update(st);
@@ -734,13 +839,32 @@ int main(int argc, char **argv) {
             eng.handle_import();
             eng.follow_apps(list_sessions(sessions));
         }
-        if (GetTickCount64() - last_default_check > 500) {  // headphone volume, for the level display
+        if (GetTickCount64() - last_default_check > 500) {
+            // Follow the devices: when the one playing went away, play on the
+            // fallback; when the one picked is back, return to it.
+            auto outs = list_outputs(en, vol_name, thx_name);
+            std::string def;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                st.outputs = outs;
+                def = st.default_output;
+            }
+            auto usable = outs;
+            if (GetTickCount64() - failed_at < 3000) usable.erase(std::remove(usable.begin(), usable.end(), failed), usable.end());
+            std::string want = find_output(usable, preferred);
+            if (!want.empty() && want != hp->name) {
+                switch_output(want);
+            } else if (std::find(outs.begin(), outs.end(), hp->name) == outs.end()) {
+                std::string other = fallback_output(usable, preferred, def);
+                if (!other.empty()) switch_output(other);
+            }
+            // Headphone volume, for the level display.
             float scalar = 0, db = 0;
             BOOL mute = FALSE;
-            if (out_volume) {
-                out_volume->GetMasterVolumeLevelScalar(&scalar);
-                out_volume->GetMasterVolumeLevel(&db);
-                out_volume->GetMute(&mute);
+            if (hp->volume) {
+                hp->volume->GetMasterVolumeLevelScalar(&scalar);
+                hp->volume->GetMasterVolumeLevel(&db);
+                hp->volume->GetMute(&mute);
             }
             {
                 std::lock_guard<std::mutex> g(st.lock);
@@ -753,8 +877,8 @@ int main(int argc, char **argv) {
             last_helper_check = GetTickCount64();
             keep_razer_helper_running();
         }
-        if (w == WAIT_OBJECT_0) {
-            if (!feed(ren)) {
+        if (w == WAIT_OBJECT_0 && hp->ren.client) {
+            if (!feed(hp->ren)) {
                 std::lock_guard<std::mutex> g(st.lock);
                 st.underruns++;
             }
@@ -766,43 +890,45 @@ int main(int argc, char **argv) {
         eng.apply_control();
         eng.speaker_test();
         eng.mix([&](const std::vector<float> &out) {
+            if (!hp->ren.client) return;  // no device to play to right now
             // Mirror the cable slider onto the headphones while the cable is the
             // output (with real THX, its service sets the headphone volume).
-            if (volume && out_volume && (eng.mode == "openthx" || eng.mode == "bypass")) {
+            if (volume && hp->volume && (eng.mode == "openthx" || eng.mode == "bypass")) {
                 float level = 0.0f, current = -1.0f;
                 BOOL mute = FALSE, current_mute = FALSE;
                 volume->GetMasterVolumeLevelScalar(&level);
                 volume->GetMute(&mute);
-                out_volume->GetMasterVolumeLevelScalar(&current);
-                out_volume->GetMute(&current_mute);
-                if (fabsf(level - current) > 0.001f) out_volume->SetMasterVolumeLevelScalar(level, nullptr);
-                if (mute != current_mute) out_volume->SetMute(mute, nullptr);
+                hp->volume->GetMasterVolumeLevelScalar(&current);
+                hp->volume->GetMute(&current_mute);
+                if (fabsf(level - current) > 0.001f) hp->volume->SetMasterVolumeLevelScalar(level, nullptr);
+                if (mute != current_mute) hp->volume->SetMute(mute, nullptr);
                 std::lock_guard<std::mutex> g(st.lock);
                 st.gain = mute ? 0.0f : level;
             }
+            Stream &ren = hp->ren;
             if (ren.rate == kRate) {
                 ren.fifo.insert(ren.fifo.end(), out.begin(), out.end());
             } else {
                 size_t at = ren.fifo.size();
-                ren.fifo.resize(at + (size_t)out_block * 2);
+                ren.fifo.resize(at + (size_t)hp->block * 2);
                 for (int c = 0; c < 2; c++) {
                     for (int f = 0; f < kBlock; f++) ear_in[f] = out[f * 2 + c];
-                    resample[c].push(ear_in.data(), kBlock);
-                    resample[c].pull(ear_out.data(), out_block, kRate, ren.rate);
-                    for (int f = 0; f < out_block; f++) ren.fifo[at + f * 2 + c] = ear_out[f];
+                    hp->resample[c].push(ear_in.data(), kBlock);
+                    hp->resample[c].pull(ear_out.data(), hp->block, kRate, ren.rate);
+                    for (int f = 0; f < hp->block; f++) ren.fifo[at + f * 2 + c] = ear_out[f];
                 }
             }
         });
-        if (ren.fifo.size() > max_queue) {
-            ren.fifo.erase(ren.fifo.begin(), ren.fifo.end() - (size_t)kBlock * 2 * 2);
+        if (hp->ren.fifo.size() > max_queue) {
+            hp->ren.fifo.erase(hp->ren.fifo.begin(), hp->ren.fifo.end() - (size_t)kBlock * 2 * 2);
             std::lock_guard<std::mutex> g(st.lock);
             st.glitches++;  // audio dropped: the clocks drifted apart
         }
     }
     quit = true;
-    ren.client->Stop();
+    hp->close();
     eng.pipes.clear();
     server.join();
     console.detach();
-    return exit_code == 3 ? relaunch_later(managed, exit_code) : exit_code;
+    return 0;
 }

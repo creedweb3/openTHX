@@ -917,7 +917,7 @@ class _DevicePanel extends StatelessWidget {
         for (final o in st.outputs)
           _PanelRow(
             name: o.toLowerCase(),
-            sub: o == st.output ? 'in use' : 'switching restarts the engine',
+            sub: o == st.output ? 'in use' : '',
             selected: o == st.output,
             onPressed: () {
               onPicked();

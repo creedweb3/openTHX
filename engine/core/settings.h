@@ -27,6 +27,7 @@ struct State {
     bool bypass = false;  // cable output without THX processing
     bool thx_available = false;
     std::string default_output;
+    std::string pending_output;  // set_output from the app; the platform main switches to it
     float in_peak = 0, out_peak = 0, gain = 1;
     // What actually reaches the headphones in any mode (loopback), and the
     // headphones' own volume, so openTHX and real THX can be compared.

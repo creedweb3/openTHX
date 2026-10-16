@@ -93,6 +93,7 @@ std::string status_json(State &st) {
 //   {"cmd":"test"[,"channel":n]}  test sound on speaker n, or all speakers in Razer's order
 //   {"cmd":"test_stop"}
 //   {"cmd":"remove_app","app":"x.exe"}  forget an app that is not playing
+//   {"cmd":"set_output","name":"Headphones (Px7 S3)"}  play to another device (saved for next time)
 void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> &quit) {
 #ifdef _WIN32
     WSADATA wsa;
@@ -179,6 +180,8 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                             st.known_apps.erase(std::remove(st.known_apps.begin(), st.known_apps.end(), app), st.known_apps.end());
                             save_app_modes(st);
                         }
+                    } else if (cmd == "set_output") {
+                        st.pending_output = json_get(msg, "name");
                     } else if (cmd == "import_razer") {
                         st.pending_import = true;
                     } else if (cmd == "test") {

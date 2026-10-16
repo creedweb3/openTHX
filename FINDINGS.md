@@ -308,3 +308,25 @@ compares loopback recordings of the headphones; offline renders with
   stream in a fresh process: later and concurrent instances are
   bit-identical to a single one, and live app pipes equal a fresh offline
   replay of their input.
+
+## Live output switching (2026-10-16)
+
+- The engine switches its output device without restarting
+  ({"cmd":"set_output","name":..} on the control port, saved to
+  profiles/output.txt). Only the render stream, the headphone loopback meter
+  and the endpoint volume move to the new device; app captures and THX
+  instances keep running. The new device is opened before the old one is
+  closed. A device not at 48 kHz gets THX's MFX resampler as at startup.
+- Px7 S3 over USB (48 kHz) and Bluetooth (44.1 kHz), a test tone playing
+  through the cable, ten switches recorded by loopback on both devices:
+  26-80 ms of silence per switch, once 0.4 s (the first switch to the
+  Bluetooth entry after it had been idle), against 1-2 s for the old
+  engine restart.
+- When the device playing goes away, the engine plays to another entry of
+  the same headphones ("Headphones (Px7 S3)" and "Headphones (Px7 S3 USB)"),
+  else Windows' default output if openTHX can play to it, else the first
+  device; it returns to the device picked when that reappears. It no longer
+  exits on "audio device lost".
+- tools/ab_real.py after the change (Game71.exe, USB entry): Stereo and Crisp
+  bit-identical (-400 dB in every window). Over Bluetooth the comparison
+  cannot run here: real THX's endpoint plays to the USB entry.
