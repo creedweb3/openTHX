@@ -192,46 +192,6 @@ class RiceButton extends StatelessWidget {
   }
 }
 
-/// A title-bar control (– ×): a bare glyph, filled with the accent on hover.
-class WindowGlyph extends StatefulWidget {
-  const WindowGlyph({super.key, required this.label, required this.onPressed, required this.semanticLabel});
-
-  final String label;
-  final VoidCallback onPressed;
-  final String semanticLabel;
-
-  @override
-  State<WindowGlyph> createState() => _WindowGlyphState();
-}
-
-class _WindowGlyphState extends State<WindowGlyph> {
-  bool hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = Rice.of(context);
-    return Semantics(
-      button: true,
-      label: widget.semanticLabel,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => hover = true),
-        onExit: (_) => setState(() => hover = false),
-        child: GestureDetector(
-          onTap: widget.onPressed,
-          child: Container(
-            width: 36,
-            height: 30,
-            color: hover ? p.accent : Colors.transparent,
-            alignment: Alignment.center,
-            child: Text(widget.label, style: TextStyle(fontSize: 14, color: hover ? p.bg : p.fg)),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// One `label ... value` line with a dashed rule under it.
 class DashedRow extends StatelessWidget {
   const DashedRow({super.key, required this.children, this.last = false});
@@ -704,9 +664,10 @@ class TopBar extends StatelessWidget {
         ],
         if (Platform.isWindows) ...[
           const SizedBox(width: 12),
-          WindowGlyph(label: '–', semanticLabel: 'Minimise', onPressed: () => _window('minimize')),
+          RiceButton(label: '–', quiet: true, size: const Size(30, 30), semanticLabel: 'Minimise', onPressed: () => _window('minimize')),
+          const SizedBox(width: 6),
           // Hides the window; the engine keeps playing. Starting openTHX shows it again.
-          WindowGlyph(label: '×', semanticLabel: 'Close window', onPressed: () => _window('hide')),
+          RiceButton(label: '×', quiet: true, size: const Size(30, 30), semanticLabel: 'Close window', onPressed: () => _window('hide')),
         ],
       ]);
     return Container(
