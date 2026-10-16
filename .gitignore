@@ -26,3 +26,6 @@ engine/linux/test_offline_remote
 engine/linux/test_l2
 engine/linux/test_pw
 engine/linux/openthx-engine
+
+# Packaged builds
+dist/
