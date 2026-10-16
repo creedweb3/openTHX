@@ -61,6 +61,11 @@ public:
     bool start(const std::string &out, int rate = 0);
     // Give the default back to the headphones and disconnect.
     void stop();
+    // Play to another sink (node.name, description or part of it), called
+    // by the worker. Same rate: only the links move. Another rate rebuilds
+    // the output side (Mode A <-> B) and changes out_rate; the worker
+    // follows. False when there is no such sink.
+    bool switch_output(const std::string &name);
 
     // AudioBackend. On Linux an AppSession's pid is the stream's node id:
     // every app stream gets its own THX instance.
@@ -142,6 +147,12 @@ private:
     void set_default_sink(const std::string &name);
     std::string app_exe(const Node &n) const;
     uint32_t find_port(uint32_t node, bool output, const std::string &channel) const;
+    static std::string label(const Node &n);  // what the app lists: description, else node.name
+    uint32_t find_sink(const std::string &out) const;
+    int node_rate(Node &n);
+    bool open_output(uint32_t id, int rate, bool connect);
+    void close_output();
+    void drop_hp_links();
     void play(uint32_t n);  // data thread: a quantum of the mix to the output ports
 
     ThxHost &host_;
@@ -173,6 +184,9 @@ private:
     static constexpr int kMaxTaps = 64;
     std::atomic<Tap *> slots_[kMaxTaps] = {};
     std::atomic<bool> in_process_{false};
+    // The output side: play() runs only while playing_; close_output waits
+    // for in_play_ to clear. mode_b_: the output ports are on out_filter_.
+    std::atomic<bool> playing_{false}, in_play_{false}, mode_b_{false};
     std::vector<float> scratch_, zeros_;
     std::vector<float> play_;  // play(): Mode B runs it on the headphones' data thread
     bool primed_ = false;

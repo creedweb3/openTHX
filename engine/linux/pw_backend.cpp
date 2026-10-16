@@ -162,30 +162,25 @@ bool PwAudio::start(const std::string &out, int rate) {
     sync();  // every global
     sync();  // the info and volumes of the nodes bound on the way
 
-    // The headphones: as asked, else the default output, else the first real one.
-    for (auto &[id, n] : nodes_) {
-        if (n->media_class != "Audio/Sink" || n->name == kSinkName) continue;
-        bool match = out.empty() ? n->name == default_sink_ : n->name == out || n->desc.find(out) != std::string::npos;
-        if (match || (out.empty() && !hp_node_)) hp_node_ = id;
-        if (match) break;
+    // The headphones: as asked, else (fallback_output) another entry of the
+    // same headphones, the default output or the first real one.
+    uint32_t hp = find_sink(out);
+    if (!hp) {
+        std::vector<std::string> sinks;
+        std::string def;
+        for (auto &[id, n] : nodes_) {
+            if (n->media_class != "Audio/Sink" || n->name == kSinkName) continue;
+            sinks.push_back(label(*n));
+            if (n->name == default_sink_) def = sinks.back();
+        }
+        hp = find_sink(fallback_output(sinks, out, def));
+        if (hp && !out.empty()) fprintf(stderr, "openthx: output '%s' not found; playing to %s\n", out.c_str(), label(*nodes_[hp]).c_str());
     }
-    if (!hp_node_) {
+    if (!hp) {
         pw_thread_loop_unlock(loop_);
         fprintf(stderr, "openthx: output '%s' not found\n", out.c_str());
         return false;
     }
-    hp_name_ = nodes_[hp_node_]->name;
-    // Mode B (docs/LINUX_PORT.md 1.5) when the headphones run at another
-    // rate, as THX's MFX resamples when the device mix format is not 48 kHz.
-    Node &hp = *nodes_[hp_node_];
-    if (!rate) {  // its Format (none while it is suspended), else its audio.rate
-        uint32_t ids[] = {SPA_PARAM_Props, SPA_PARAM_Format};
-        pw_node_subscribe_params((pw_node *)hp.proxy, ids, 2);
-        sync();
-        rate = hp.rate ? (int)hp.rate : atoi(hp.props["audio.rate"].c_str());
-    }
-    out_rate = rate > 0 ? rate : kRate;
-    out_block = (int)((float)out_rate / 100.0 + 0.5);
 
     // openTHX's input: a null sink, gone with the engine (WirePlumber then
     // moves the apps to the headphones). Low driver priority: the
@@ -204,6 +199,59 @@ bool PwAudio::start(const std::string &out, int rate) {
                                               PW_KEY_NODE_DESCRIPTION, "openTHX engine", PW_KEY_NODE_LATENCY, "480/48000",
                                               PW_KEY_NODE_AUTOCONNECT, "false", nullptr));
     pw_filter_add_listener(filter_, &filter_hook_, &kFilterEvents, this);
+    open_output(hp, rate, false);
+    if (pw_filter_connect(filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0 ||
+        (out_filter_ && pw_filter_connect(out_filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0)) {
+        pw_thread_loop_unlock(loop_);
+        fprintf(stderr, "openthx: cannot start the PipeWire filter\n");
+        return false;
+    }
+    sync();
+    sync();
+    if (!metadata_) fprintf(stderr, "openthx: no default metadata (is WirePlumber running?); route apps to openTHX by hand\n");
+    set_default_sink(kSinkName);
+    reconcile();
+    pw_thread_loop_unlock(loop_);
+    return sink_node_ != 0;
+}
+
+std::string PwAudio::label(const Node &n) { return n.desc.empty() ? n.name : n.desc; }
+
+// A sink by node.name, description or part of it (as update_state lists them).
+uint32_t PwAudio::find_sink(const std::string &out) const {
+    std::vector<std::string> sinks;
+    std::vector<uint32_t> ids;
+    for (auto &[id, n] : nodes_) {
+        if (n->media_class != "Audio/Sink" || n->name == kSinkName) continue;
+        if (n->name == out) return id;
+        sinks.push_back(label(*n));
+        ids.push_back(id);
+    }
+    std::string pick = find_output(sinks, out);
+    for (size_t i = 0; i < sinks.size(); i++)
+        if (!pick.empty() && sinks[i] == pick) return ids[i];
+    return 0;
+}
+
+// The headphones' rate: their Format (none while suspended), else audio.rate.
+int PwAudio::node_rate(Node &n) {
+    uint32_t ids[] = {SPA_PARAM_Props, SPA_PARAM_Format};
+    pw_node_subscribe_params((pw_node *)n.proxy, ids, 2);
+    sync();
+    int rate = n.rate ? (int)n.rate : atoi(n.props["audio.rate"].c_str());
+    return rate > 0 ? rate : kRate;
+}
+
+// The output side for headphones `id` (loop locked): out_rate, and the two
+// output ports on the engine's filter (Mode A) or, at another rate, on
+// their own filter (Mode B, docs/LINUX_PORT.md 1.5), as THX's MFX resamples
+// when the device mix format is not 48 kHz. `rate`: 0 for the headphones'
+// own. `connect`: connect the Mode B filter now (start connects both).
+bool PwAudio::open_output(uint32_t id, int rate, bool connect) {
+    hp_node_ = id;
+    hp_name_ = nodes_[id]->name;
+    out_rate = rate > 0 ? rate : node_rate(*nodes_[id]);
+    out_block = (int)((float)out_rate / 100.0 + 0.5);
     // Mode B: the output ports on their own filter, linked only to the
     // headphones, so it runs in their graph; force-rate makes that graph
     // run at their rate (default.clock.allowed-rates is [ 48000 ]).
@@ -223,19 +271,61 @@ bool PwAudio::start(const std::string &out, int rate) {
                                           pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio", PW_KEY_PORT_NAME,
                                                             c ? "out_FR" : "out_FL", PW_KEY_AUDIO_CHANNEL, kPos[c], nullptr),
                                           nullptr, 0);
-    if (pw_filter_connect(filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0 ||
-        (out_filter_ && pw_filter_connect(out_filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0)) {
-        pw_thread_loop_unlock(loop_);
-        fprintf(stderr, "openthx: cannot start the PipeWire filter\n");
-        return false;
+    mode_b_.store(out_filter_ != nullptr);
+    primed_ = false;
+    playing_.store(true);
+    return !connect || !out_filter_ || pw_filter_connect(out_filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) >= 0;
+}
+
+// Undo open_output (loop locked): the data thread stops playing first.
+void PwAudio::close_output() {
+    playing_.store(false);
+    while (in_play_.load()) std::this_thread::yield();
+    drop_hp_links();
+    if (out_filter_) {
+        spa_hook_remove(&out_filter_hook_);
+        pw_filter_destroy(out_filter_);
+        out_filter_ = nullptr;
+    } else {
+        for (void *p : out_port_)
+            if (p) pw_filter_remove_port(p);
     }
-    sync();
-    sync();
-    if (!metadata_) fprintf(stderr, "openthx: no default metadata (is WirePlumber running?); route apps to openTHX by hand\n");
-    set_default_sink(kSinkName);
-    reconcile();
+    out_port_[0] = out_port_[1] = nullptr;
+    out_node_ = 0;
+    mode_b_.store(false);
+    out.pop(nullptr, out.size());  // queued at the old rate
+}
+
+// Our links into the headphones (loop locked).
+void PwAudio::drop_hp_links() {
+    for (auto it = my_links_.begin(); it != my_links_.end();) {
+        auto p = ports_.find(it->first.second);
+        if (hp_node_ && p != ports_.end() && p->second.node == hp_node_) {
+            pw_proxy_destroy(it->second.proxy);
+            it = my_links_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool PwAudio::switch_output(const std::string &name) {
+    pw_thread_loop_lock(loop_);
+    uint32_t id = find_sink(name);
+    if (id && id != hp_node_) {
+        if (node_rate(*nodes_[id]) == out_rate) {  // same rate: only the links move, the queued mix plays on
+            drop_hp_links();
+            hp_node_ = id;
+            hp_name_ = nodes_[id]->name;
+        } else {
+            close_output();
+            if (!open_output(id, 0, true)) fprintf(stderr, "openthx: cannot start the PipeWire output filter\n");
+        }
+        reconcile();
+        fprintf(stderr, "openthx: playing to %s at %d Hz\n", label(*nodes_[id]).c_str(), out_rate);
+    }
     pw_thread_loop_unlock(loop_);
-    return sink_node_ != 0;
+    return id != 0;
 }
 
 void PwAudio::stop() {
@@ -623,8 +713,8 @@ void PwAudio::update_state(State &st) {
     std::string hp, def;
     pw_thread_loop_lock(loop_);
     for (auto &[id, n] : nodes_)
-        if (n->media_class == "Audio/Sink" && id != sink_node_) outputs.push_back(n->desc.empty() ? n->name : n->desc);
-    if (hp_node_) hp = nodes_[hp_node_]->desc;
+        if (n->media_class == "Audio/Sink" && id != sink_node_) outputs.push_back(label(*n));
+    if (hp_node_) hp = label(*nodes_[hp_node_]);
     for (auto &[id, n] : nodes_)
         if (n->name == default_sink_) def = n->desc;
     bool on_openthx = default_sink_ == kSinkName;
@@ -686,7 +776,7 @@ void PwAudio::on_process(spa_io_position *pos) {
             if (!t->ring.push(scratch_.data(), (size_t)n * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);  // audio lost
         }
         in_process_.store(false);
-        if (!out_filter_) play(n);
+        if (!mode_b_.load(std::memory_order_relaxed)) play(n);
     }
     uint64_t one = 1;
     if (write(wake_fd, &one, sizeof(one)) < 0) {
@@ -700,6 +790,11 @@ void PwAudio::on_output_process(spa_io_position *pos) {
 }
 
 void PwAudio::play(uint32_t n) {
+    in_play_.store(true);
+    if (!playing_.load()) {  // the output is being replaced (close_output)
+        in_play_.store(false);
+        return;
+    }
     float *l = (float *)pw_filter_get_dsp_buffer(out_port_[0], n), *r = (float *)pw_filter_get_dsp_buffer(out_port_[1], n);
     size_t want = (size_t)n * 2, have = out.size();
     if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
@@ -729,6 +824,7 @@ void PwAudio::play(uint32_t n) {
         short_at_ = frames_;
     }
     frames_ += n;
+    in_play_.store(false);
 }
 
 }  // namespace openthx

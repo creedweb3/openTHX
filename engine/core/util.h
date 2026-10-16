@@ -36,6 +36,16 @@ std::string json_escape(const std::string &s);
 // token (number, true, false). Enough for the engine's own control messages.
 std::string json_get(const std::string &msg, const std::string &key);
 
+// Output devices by name (Windows: friendly names, Linux: sink descriptions).
+// The device the user picked, when it is in `outs`: exact name, else the
+// first that contains it (output.txt and --out may hold part of a name).
+std::string find_output(const std::vector<std::string> &outs, const std::string &want);
+// Where to play while the device picked is missing: another entry of the
+// same headphones ("Headphones (Px7 S3)" over Bluetooth, "Headphones (Px7 S3
+// USB)" over USB), else the system's default output when it is in `outs`,
+// else the first device; "" when there is none.
+std::string fallback_output(const std::vector<std::string> &outs, const std::string &want, const std::string &def);
+
 std::string base64_encode(const Blob &in);
 Blob base64_decode(const std::string &in);
 

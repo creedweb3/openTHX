@@ -123,4 +123,38 @@ Blob base64_decode(const std::string &in) {
     return out;
 }
 
+// "Headphones (Px7 S3 USB)" -> {"Headphones", "Px7 S3 USB"}; no parentheses -> {name, ""}.
+static std::pair<std::string, std::string> split_device_name(const std::string &n) {
+    size_t open = n.find(" (");
+    if (open == std::string::npos) return {n, ""};
+    size_t close = n.rfind(')');
+    return {n.substr(0, open), n.substr(open + 2, close == std::string::npos || close < open ? std::string::npos : close - open - 2)};
+}
+
+std::string find_output(const std::vector<std::string> &outs, const std::string &want) {
+    if (want.empty()) return "";
+    for (auto &o : outs)
+        if (o == want) return o;
+    for (auto &o : outs)
+        if (o.find(want) != std::string::npos) return o;
+    return "";
+}
+
+std::string fallback_output(const std::vector<std::string> &outs, const std::string &want, const std::string &def) {
+    auto prefix = [](const std::string &a, const std::string &b) { return a.rfind(b, 0) == 0 || b.rfind(a, 0) == 0; };
+    auto w = split_device_name(want);
+    for (auto &o : outs) {
+        auto c = split_device_name(o);
+        // Windows: same kind, one model a prefix of the other. Linux
+        // ("Px7 S3", "Px7 S3 Analog Stereo"): one name a prefix of the other.
+        bool same = !want.empty() && (w.second.empty() && c.second.empty() ? prefix(o, want)
+                                                                             : !w.second.empty() && !c.second.empty() &&
+                                                                                   c.first == w.first && prefix(c.second, w.second));
+        if (same) return o;
+    }
+    for (auto &o : outs)
+        if (o == def) return o;
+    return outs.empty() ? "" : outs.front();
+}
+
 }  // namespace openthx

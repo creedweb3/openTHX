@@ -478,41 +478,6 @@ struct Output {
     }
 };
 
-// "Headphones (Px7 S3 USB)" -> {"Headphones", "Px7 S3 USB"}.
-std::pair<std::string, std::string> split_device_name(const std::string &n) {
-    size_t open = n.find(" (");
-    if (open == std::string::npos) return {n, ""};
-    size_t close = n.rfind(')');
-    return {n.substr(0, open), n.substr(open + 2, close == std::string::npos || close < open ? std::string::npos : close - open - 2)};
-}
-
-// The device the user picked, when it is there: exact name, else the first
-// that contains it (output.txt and --out may hold part of a name).
-std::string find_output(const std::vector<std::string> &outs, const std::string &want) {
-    if (want.empty()) return "";
-    for (auto &o : outs)
-        if (o == want) return o;
-    for (auto &o : outs)
-        if (o.find(want) != std::string::npos) return o;
-    return "";
-}
-
-// Where to play while the device picked is missing: another entry of the
-// same headphones ("Headphones (Px7 S3)" over Bluetooth, "Headphones (Px7 S3
-// USB)" over USB), else Windows' default output when openTHX can play to it,
-// else the first device.
-std::string fallback_output(const std::vector<std::string> &outs, const std::string &want, const std::string &def) {
-    auto w = split_device_name(want);
-    for (auto &o : outs) {
-        auto c = split_device_name(o);
-        if (!w.second.empty() && !c.second.empty() && c.first == w.first &&
-            (c.second.rfind(w.second, 0) == 0 || w.second.rfind(c.second, 0) == 0))
-            return o;
-    }
-    if (std::find(outs.begin(), outs.end(), def) != outs.end()) return def;
-    return outs.empty() ? "" : outs.front();
-}
-
 // Per-app volume ordering. With real THX, Windows applies an app's own volume
 // (e.g. TIDAL's slider) after the THX effect, so THX always sees full-level
 // audio. On the cable the volume is applied before openTHX gets the audio, so

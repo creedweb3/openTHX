@@ -319,8 +319,8 @@ compares loopback recordings of the headphones; offline renders with
   closed. A device not at 48 kHz gets THX's MFX resampler as at startup.
 - Px7 S3 over USB (48 kHz) and Bluetooth (44.1 kHz), a test tone playing
   through the cable, ten switches recorded by loopback on both devices:
-  26-80 ms of silence per switch, once 0.4 s (the first switch to the
-  Bluetooth entry after it had been idle), against 1-2 s for the old
+  26-101 ms of silence per switch, and 0.3-0.4 s for the first switch to
+  the Bluetooth entry after it had been idle, against 1-2 s for the old
   engine restart.
 - When the device playing goes away, the engine plays to another entry of
   the same headphones ("Headphones (Px7 S3)" and "Headphones (Px7 S3 USB)"),
@@ -330,3 +330,12 @@ compares loopback recordings of the headphones; offline renders with
 - tools/ab_real.py after the change (Game71.exe, USB entry): Stereo and Crisp
   bit-identical (-400 dB in every window). Over Bluetooth the comparison
   cannot run here: real THX's endpoint plays to the USB entry.
+- Linux (engine/linux, PipeWire): the same command and fallback. At the same
+  rate only the links from openTHX's output ports move to the new sink and
+  the queued mix plays on; at another rate the output side is rebuilt
+  (Mode A <-> Mode B filter) and the worker starts a fresh MFX resampler.
+  WSL Arch with stand-in sinks "Switch HP" (48 kHz) and "Switch HP 44k"
+  (44.1 kHz), a tone playing, five switches: no silence beyond the 10 ms
+  measuring step; removing the 44k sink moved playback to "Switch HP", and
+  it returned when the sink came back. L5 8/8; L4 7/8 and 8/8 with
+  loud_noise crisp alone 3/3 (its known flake).

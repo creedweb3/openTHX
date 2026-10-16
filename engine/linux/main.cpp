@@ -133,15 +133,28 @@ int main(int argc, char **argv) {
     eng.lockstep = true;  // PwAudio puts every tap on the mix's block grid
     if (!eng.init(profile, profile_given)) return 1;
     if (!audio.start(out_name, out_rate)) return 1;
-    // Mode B: THX's MFX resampler, one per ear, with the DLL's own table.
+    // Mode B: THX's MFX resampler, one per ear, with the DLL's own table;
+    // fresh whenever the headphones' rate changes (a switch to other ones).
     ThxMfxResampler resample[2];
-    std::vector<float> ear_in(kBlock), ear_out(audio.out_block), resampled((size_t)audio.out_block * 2);
-    if (audio.out_rate != kRate) {
+    std::vector<float> ear_in(kBlock), ear_out, resampled;
+    int resample_rate = 0;
+    auto follow_rate = [&]() {
+        if (audio.out_rate == resample_rate) return;
+        resample_rate = audio.out_rate;
+        ear_out.resize(audio.out_block);
+        resampled.resize((size_t)audio.out_block * 2);
+        if (audio.out_rate == kRate) return;
         std::vector<float> table;
         bool exact = host.mfx_table(kRate, table);
         for (auto &r : resample) r.init(kRate, exact ? table.data() : nullptr);
         fprintf(stderr, "openthx: output at %d Hz through THX's resampler (%s table)\n", audio.out_rate, exact ? "DLL" : "formula");
-    }
+    };
+    follow_rate();
+    // The headphones picked (--out or output.txt). Switched live: by
+    // set_output from the app, to fallback_output when they go away, and
+    // back when they return.
+    std::string preferred = out_name;
+    uint64_t last_device_check = 0;
     audio.update_state(st);
     fprintf(stderr, "openthx: apps on %s -> THX -> %s, control on 127.0.0.1:%d. Type 'quit' to stop.\n", st.input_name.c_str(),
             st.output_name.c_str(), port);
@@ -203,6 +216,31 @@ int main(int argc, char **argv) {
                 logged_glitches = glitch;
                 fprintf(stderr, "openthx: %u underruns, %u glitches so far\n", under, glitch);
             }
+            std::string picked, current, def;
+            std::vector<std::string> outs;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                picked.swap(st.pending_output);
+                current = st.output_name;
+                def = st.default_output;
+                outs = st.outputs;
+            }
+            if (!picked.empty()) {  // set_output from the app: play there now, and next time
+                preferred = picked;
+                write_file(join(profiles_dir, "output.txt"), Blob(picked.begin(), picked.end()));
+                std::string now = find_output(outs, picked);
+                if (!now.empty() && now != current) audio.switch_output(now);
+            } else if (now_ms() - last_device_check > 500) {
+                last_device_check = now_ms();
+                std::string want = find_output(outs, preferred);
+                if (!want.empty() && want != current) {
+                    audio.switch_output(want);
+                } else if (std::find(outs.begin(), outs.end(), current) == outs.end()) {
+                    std::string other = fallback_output(outs, preferred, def);
+                    if (!other.empty()) audio.switch_output(other);
+                }
+            }
+            follow_rate();
             eng.on_output_mode();
             eng.handle_import();
             eng.follow_apps(audio.apps());
