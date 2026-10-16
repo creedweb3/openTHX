@@ -204,7 +204,7 @@ compares loopback recordings of the headphones; offline renders with
   -0.0006 dB, windowed null -38.2 dB, the same as real THX against itself.
   Starting the processing rand() state at 1 (RE_APO_HOST.md fix 2,
   OPENTHX_RAND_DRAWS2=0) is wrong: null -5 dB, gain -3.3 dB.
-- Per-app blobs are now built with Razer's own algorithm (engine/razer_presets.h,
+- Per-app blobs are now built with Razer's own algorithm (engine/core/razer_presets.h,
   RE_RAZER_APP.md 2.4). engine/test_presets.exe checks it against the registry:
   PRESET 3 on device.pb gives Spotify/TIDAL/brave/vlc byte for byte, the game
   preset on the previous blob gives RDR2 (from spatial) and RainbowSix (from

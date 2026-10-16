@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "thx_apo.h"
+#include "thx_backend.h"
 
 namespace openthx {
 namespace pb {
@@ -262,6 +262,25 @@ inline Blob razer_custom(const Blob &previous, const Blob &preset_blob) {
     auto bands = p.all(2), pbands = pp.all(2);
     for (size_t i = 0; i < bands.size() && i < pbands.size(); i++) bands[i]->set_float(2, pbands[i]->get_float(2));
     return s.blob();
+}
+
+// Razer's SPATIAL OFF (research/RE_RAZER_APP.md 2.3, 4.4): the device's
+// global EQ, bass boost and normalization switches go off (treble, vocal
+// clarity and the levels are left alone), comm voice clarity goes off, and
+// every app gets PRESET 0 of its own settings.
+inline Blob spatial_off_device(const Blob &device) {
+    pb::Msg d = pb::Msg::parse(device);
+    if (d.find(8)) {
+        pb::Msg &g = d.sub(8);
+        for (int k : {1, 4, 8}) g.set_varint(k, 0);
+    }
+    return d.blob();
+}
+
+inline Blob spatial_off_comm(const Blob &comm) {
+    pb::Msg c = pb::Msg::parse(comm);
+    c.set_varint(2, 0);
+    return c.blob();
 }
 
 }  // namespace openthx

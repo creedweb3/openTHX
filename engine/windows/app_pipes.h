@@ -1,10 +1,11 @@
 // Per-app capture. Windows gives every app's stream its own THX effect
 // instance; openTHX does the same: each app playing into the cable is
 // captured on its own with Windows' process loopback (float, bit-exact,
-// after the app's own volume) and gets its own ThxApo.
+// after the app's own volume) and gets its own THX instance.
 #pragma once
 
-#include "thx_apo.h"
+#include "../core/engine.h"
+#include "../core/util.h"
 
 #include <windows.h>
 #include <mmdeviceapi.h>
@@ -106,15 +107,6 @@ inline IAudioClient *open_process_loopback(DWORD pid, int channels, HANDLE event
     }
     return h.client;
 }
-
-// An app with audio sessions on the cable.
-struct AppSession {
-    DWORD pid = 0;
-    std::string exe, title;  // title: the program's own description, as Razer's list shows
-    float volume = 1;        // the app's own volume (0 when muted)
-    float capture_gain = 1;  // what Windows applies before capture: volume times the channel volumes
-    bool active = false;
-};
 
 // Windows applies an app's volume as fl32(x * gain), and limits the cable's
 // mix above about 0.985 of full scale; real THX sees the app's audio before
@@ -245,8 +237,8 @@ inline std::vector<AppSession> list_sessions(IAudioSessionManager2 *manager) {
 
 // Parent of each running process, to skip a session whose ancestor is already
 // captured (process loopback includes child processes).
-inline std::map<DWORD, DWORD> parent_pids() {
-    std::map<DWORD, DWORD> parents;
+inline std::map<uint32_t, uint32_t> parent_pids() {
+    std::map<uint32_t, uint32_t> parents;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return parents;
     PROCESSENTRY32W e = {};
@@ -256,40 +248,20 @@ inline std::map<DWORD, DWORD> parent_pids() {
     return parents;
 }
 
-// One app's capture and THX instance.
-struct AppPipe {
-    DWORD pid = 0;
-    std::string exe, settings_key;  // settings_key: which settings the THX instance has
+// One app's process loopback capture.
+struct CapturePipe : AppPipe {
     IAudioClient *client = nullptr;
     IAudioCaptureClient *capture = nullptr;
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    std::vector<float> fifo;  // captured frames, interleaved
-    ThxApo thx;
-    // Channels THX was started with, 0 until the first audible block. Windows
-    // gives THX the app's own format (2 channels for a stereo app), and THX
-    // builds one virtual source, with its own reverb, per input channel.
-    int thx_channels = 0;
-    std::string stream_path;  // file holding this app's stream settings ("" for stereo)
-    float volume = 1, gain = 1;  // app volume now, and as applied to the previous block
-    float capture_gain = 1;      // gain Windows applied before capture, undone before THX
-    ULONGLONG last_data = 0;
-    bool failed = false;
-    FILE *dump_in = nullptr, *dump_out = nullptr;  // OPENTHX_DUMP debugging
 
-    AppPipe() = default;
-    AppPipe(const AppPipe &) = delete;
-    ~AppPipe() {
+    ~CapturePipe() override {
         if (client) client->Stop();
-        if (dump_in) fclose(dump_in);
-        if (dump_out) fclose(dump_out);
         if (capture) capture->Release();
         if (client) client->Release();
         CloseHandle(event);
     }
 
-    // Move captured frames into fifo.
-    void drain(int channels) {
-        if (!capture) return;  // the test sound pipe is fed by the engine
+    void drain(int channels) override {
         UINT32 n = 0;
         HRESULT hr;
         while (SUCCEEDED(hr = capture->GetNextPacketSize(&n)) && n) {
@@ -301,7 +273,7 @@ struct AppPipe {
             if (flags & AUDCLNT_BUFFERFLAGS_SILENT) std::fill(fifo.begin() + old, fifo.end(), 0.0f);
             else memcpy(&fifo[old], data, (size_t)n * channels * sizeof(float));
             capture->ReleaseBuffer(n);
-            last_data = GetTickCount64();
+            last_data = now_ms();
         }
         if (FAILED(hr)) failed = true;
     }

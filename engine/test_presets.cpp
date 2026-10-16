@@ -1,7 +1,7 @@
 // Checks razer_presets.h against the blobs Razer's app stored in the
 // registry: THX Spatial Audio apps, and games in a game mode.
 //   test_presets [profiles dir]
-#include "razer_presets.h"
+#include "core/razer_presets.h"
 
 #include <windows.h>
 

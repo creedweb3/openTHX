@@ -1,0 +1,199 @@
+#include "control.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <vector>
+
+#include "util.h"
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+constexpr int kSendFlags = 0;
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using SOCKET = int;
+constexpr SOCKET INVALID_SOCKET = -1;
+constexpr int kSendFlags = MSG_NOSIGNAL;
+inline int closesocket(SOCKET s) { return close(s); }
+#endif
+
+namespace openthx {
+
+std::string status_json(State &st) {
+    std::lock_guard<std::mutex> g(st.lock);
+    char nums[512];
+    snprintf(nums, sizeof(nums),
+             "\"in_peak\":%.4f,\"out_peak\":%.4f,\"gain\":%.4f,\"underruns\":%u,\"glitches\":%u,"
+             "\"hp_peak\":%.4f,\"hp_rms_db\":%.2f,\"hp_volume\":%.4f,\"hp_volume_db\":%.2f,\"app_volume\":%.4f",
+             st.in_peak, st.out_peak, st.gain, st.underruns, st.glitches, st.hp_peak, st.hp_rms_db, st.hp_volume, st.hp_volume_db,
+             st.app_volume);
+    std::string profiles, apps, outputs;
+    for (auto &o : st.outputs) outputs += (outputs.empty() ? "\"" : ",\"") + json_escape(o) + "\"";
+    for (auto &p : st.profiles) profiles += (profiles.empty() ? "\"" : ",\"") + json_escape(p) + "\"";
+    // Razer's list: system streams hidden, display-name overrides, active
+    // apps first then by name, at most 50.
+    static const char *const hidden[] = {"Shell", "Bootstrapper", "Service", "Razer Synapse 3", "Razer AppEngine",
+                                         "Windows Audio Device Graph Isolation", "ChromaVisualizer", "Riot Client"};
+    static const std::map<std::string, std::string> renamed = {
+        {"DOOMEternalx64vk.exe", "DOOM Eternal"}, {"re3.exe", "Resident Evil 3"}, {"ShooterGame.exe", "Ark: Survival Evolved"}};
+    struct Row {
+        std::string exe, title;
+        bool active;
+    };
+    std::vector<Row> rows;
+    for (auto &a : st.known_apps) {
+        auto t = st.app_titles.find(a);
+        std::string title = t != st.app_titles.end() && !t->second.empty() ? t->second : a.substr(0, a.rfind(".exe") == a.size() - 4 ? a.size() - 4 : a.size());
+        if (renamed.count(a)) title = renamed.at(a);
+        bool skip = false;
+        for (const char *h : hidden) skip = skip || title.find(h) != std::string::npos || a.find(h) != std::string::npos;
+        if (!skip) rows.push_back({a, title, std::find(st.active_apps.begin(), st.active_apps.end(), a) != st.active_apps.end()});
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) {
+        if (x.active != y.active) return x.active;
+        return less_nocase(x.title, y.title);
+    });
+    if (rows.size() > 50) rows.resize(50);
+    for (auto &row : rows) {
+        const std::string &a = row.exe;
+        auto g = st.games.find(a);
+        std::string modes = "\"stereo\",\"spatial\",\"crisp\"";
+        if (g != st.games.end() && !g->second.imm.empty()) modes += ",\"IMM\"";
+        if (g != st.games.end() && !g->second.com.empty()) modes += ",\"COM\"";
+        apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"title\":\"" +
+                json_escape(row.title) + "\",\"active\":" + (row.active ? "true" : "false") + ",\"mode\":\"" +
+                effective_mode(st, a) + "\",\"game\":\"" + json_escape(g == st.games.end() ? "" : g->second.name) +
+                "\",\"modes\":[" + modes + "]}";
+    }
+    return "{\"type\":\"status\",\"profile\":\"" + json_escape(st.profile) + "\",\"mode\":\"" + st.mode +
+           "\",\"thx_available\":" + (st.thx_available ? "true" : "false") + ",\"input\":\"" + json_escape(st.input_name) +
+           "\",\"output\":\"" + json_escape(st.output_name) + "\",\"cable_channels\":" + std::to_string(st.cable_channels) +
+           ",\"outputs\":[" + outputs +
+           "],\"default_output\":\"" + json_escape(st.default_output) +
+           "\",\"app_name\":\"" + json_escape(st.app_name) +
+           "\",\"settings_version\":" + std::to_string(st.settings_version) + ",\"test_channel\":" + std::to_string(st.test_channel) + ",\"apps\":[" + apps +
+           "],\"profiles\":[" + profiles + "]," + nums + "}\n";
+}
+
+// One client at a time; status is pushed every 200 ms. Commands (one JSON
+// object per line):
+//   {"cmd":"set_profile","name":"Valorant_COM"}
+//   {"cmd":"set_mode","mode":"openthx"|"thx"|"bypass"}
+//   {"cmd":"get_settings"}  -> {"type":"settings","profile":..,"stream":b64,"device":b64,"comm":b64}
+//   {"cmd":"set_settings","stream":b64,"device":b64[,"comm":b64][,"name":..]}  edited settings
+//   {"cmd":"set_app_mode","app":"RDR2.exe","mode":"stereo"|"spatial"|"IMM"|"COM"}
+//   {"cmd":"import_razer"}  copy Razer THX's settings and app modes into openTHX
+//   {"cmd":"test"[,"channel":n]}  test sound on speaker n, or all speakers in Razer's order
+//   {"cmd":"test_stop"}
+//   {"cmd":"remove_app","app":"x.exe"}  forget an app that is not playing
+void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> &quit) {
+#ifdef _WIN32
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+    SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (bind(srv, (sockaddr *)&addr, sizeof(addr)) || listen(srv, 1)) {
+        fprintf(stderr, "openthx: control port %d unavailable\n", port);
+        return;
+    }
+    while (!quit) {
+        fd_set rs;
+        FD_ZERO(&rs);
+        FD_SET(srv, &rs);
+        timeval tv{0, 200000};
+        if (select((int)srv + 1, &rs, nullptr, nullptr, &tv) <= 0) continue;
+        SOCKET c = accept(srv, nullptr, nullptr);
+        if (c == INVALID_SOCKET) continue;
+        std::string buf;
+        uint64_t last = 0;
+        while (!quit) {
+            if (now_ms() - last >= 200) {
+                std::string s = status_json(st);
+                if (send(c, s.data(), (int)s.size(), kSendFlags) <= 0) break;
+                last = now_ms();
+            }
+            fd_set cs;
+            FD_ZERO(&cs);
+            FD_SET(c, &cs);
+            timeval t2{0, 50000};
+            if (select((int)c + 1, &cs, nullptr, nullptr, &t2) <= 0) continue;
+            char tmp[1024];
+            int n = recv(c, tmp, sizeof(tmp), 0);
+            if (n <= 0) break;
+            buf.append(tmp, n);
+            size_t nl;
+            while ((nl = buf.find('\n')) != std::string::npos) {
+                std::string msg = buf.substr(0, nl);
+                buf.erase(0, nl + 1);
+                std::string cmd = json_get(msg, "cmd"), reply;
+                {
+                    std::lock_guard<std::mutex> g(st.lock);
+                    if (cmd == "set_profile") st.pending_profile = json_get(msg, "name");
+                    else if (cmd == "set_mode") {
+                        // Switch the system's output: openTHX's input for
+                        // openTHX/stereo, THX Spatial for real THX. The mode
+                        // follows on the next check.
+                        std::string m = json_get(msg, "mode");
+                        if (m == "openthx" || m == "bypass") {
+                            st.bypass = m == "bypass";
+                            if (st.mode == "openthx" || st.mode == "bypass") st.mode = m;
+                            audio.set_output(false);
+                        } else if (m == "thx" && st.thx_available) {
+                            audio.set_output(true);
+                        }
+                    } else if (cmd == "get_settings") {
+                        reply = "{\"type\":\"settings\",\"profile\":\"" + json_escape(st.profile) + "\",\"stream\":\"" +
+                                base64_encode(st.stream) + "\",\"device\":\"" + base64_encode(st.device) + "\",\"comm\":\"" +
+                                base64_encode(st.comm) + "\"}\n";
+                    } else if (cmd == "set_settings") {
+                        st.next_stream = base64_decode(json_get(msg, "stream"));
+                        st.next_device = base64_decode(json_get(msg, "device"));
+                        // Comm settings hold Vocal Clarity, which THX applies to every stream.
+                        st.next_comm = base64_decode(json_get(msg, "comm"));
+                        if (st.next_comm.empty()) st.next_comm = st.comm;
+                        std::string name = json_get(msg, "name");
+                        st.next_name = name.empty() ? st.profile : name;
+                        st.pending_blobs = !st.next_stream.empty();
+                    } else if (cmd == "set_app_mode") {
+                        std::string app = json_get(msg, "app");
+                        st.mode_changes.push_back({app, effective_mode(st, app)});
+                        st.app_modes[app] = json_get(msg, "mode");
+                        add_known_app(st, app);
+                        save_app_modes(st);
+                        st.auto_dirty = true;
+                    } else if (cmd == "remove_app") {  // forget an app (Razer's close icon on inactive apps)
+                        std::string app = json_get(msg, "app");
+                        if (std::find(st.active_apps.begin(), st.active_apps.end(), app) == st.active_apps.end()) {
+                            st.app_modes.erase(app);
+                            st.known_apps.erase(std::remove(st.known_apps.begin(), st.known_apps.end(), app), st.known_apps.end());
+                            save_app_modes(st);
+                        }
+                    } else if (cmd == "import_razer") {
+                        st.pending_import = true;
+                    } else if (cmd == "test") {
+                        std::string ch = json_get(msg, "channel");
+                        st.pending_test = ch.empty() ? -1 : atoi(ch.c_str());
+                    } else if (cmd == "test_stop") {
+                        st.pending_test = -3;
+                    } else if (cmd == "quit") quit = true;
+                }
+                if (!reply.empty() && send(c, reply.data(), (int)reply.size(), kSendFlags) <= 0) break;
+            }
+        }
+        closesocket(c);
+    }
+    closesocket(srv);
+}
+
+}  // namespace openthx

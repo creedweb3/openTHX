@@ -305,7 +305,7 @@ Make the Windows references before Windows is gone.
 | L6 | 2 h multi-app endurance | 0 underruns at idle |
 | L7 | Listening check vs Windows recordings | no audible difference |
 
-New tools: `tools/ab_linux.py` (L3/L4), `tools/make_reference.ps1` (L0 renders
+New tools: `tools/ab_linux.py` (L3/L4), `tools/make_reference.py` (L0 renders
 and dumps on Windows).
 
 ## 7. Milestones
@@ -342,3 +342,43 @@ second instance (rand-state fix), DSP off, real-time paced. Processing ran
 about 10x faster than real time per instance (17 s of audio in 1.6 s,
 spatial). Kit: `tools/wine_s1/` (cases and runner; inputs, DLL and Windows
 reference hashes are made locally, see FINDINGS).
+
+## Result of milestone M1 (2026-10-16): done
+
+`engine/main_windows.cpp` is split into:
+
+- `engine/core/` (portable C++17, no Windows headers outside `#ifdef _WIN32`
+  in `util.cpp` and `control.cpp`): `engine.{h,cpp}` (settings selection per
+  app, following apps, speaker test, block mixer, fade, volume ramp; the
+  `AudioBackend` interface and the `AppPipe` base), `thx_backend.h`
+  (`ThxBackend`, the calls of `ThxApo`), `control.{h,cpp}` (status JSON and
+  the control server), `settings.{h,cpp}` (state, `apps.txt`, `games.txt`,
+  app modes, Razer import), `razer.{h,cpp}` (`RazerSource`, the snapshot
+  reader and writer, protobuf field helpers), `razer_presets.h` (now with
+  `spatial_off_*`), `util.{h,cpp}`.
+- `engine/windows/`: `main.cpp` (WASAPI, the loop, default device,
+  headphone meter, Razer registry and helper, `ThxLocal`, `WindowsAudio`)
+  and `app_pipes.h` (process loopback, `CapturePipe`).
+
+The Windows loop calls the core in the same order as before. A Linux main
+calls the same `Engine` steps from its worker thread (section 1.6).
+
+`openthx-engine --export-razer <dir>` writes the Razer snapshot
+(`Devices/HP_22AD.pb`, `Devices/COM_22AD.pb`, `Apps/<exe>.pb`, trimmed as
+openTHX reads them) and checks it by reading it back; `RazerSnapshot` reads
+it on Linux.
+
+Reference set: `tools/make_reference.py` builds a self-contained kit in
+`captures/reference/` (programs, DLL, inputs, settings, `cases.txt` in the
+`tools/wine_s1` format, `ref/hashes.txt`): 6 signals x (crisp, stereo,
+spatial, IMM, COM, SPATIAL OFF, DSP off, second instance, probe) with
+`test_offline.exe` and 4 interleaved instances with `test_multi.exe`, 78
+SHA-256 in all, reproducible. Second, probed and later instances hash equal
+to the first. `--live` adds Game71.exe recordings through the engine in
+Stereo and THX Spatial Audio with `OPENTHX_DUMP` per-app dumps (L2/L4).
+
+No behaviour change on Windows: `tools/ab_real.py` with the engine alone
+(`OPENTHX_NO_FADE=1`) before and after the split: Game71.exe Stereo and
+Crisp bit-identical to real THX (-400 dB in every window), Spotify.exe THX
+Spatial Audio -38.5 dB before, -38.2 and -37.3 dB after (THX's own
+randomness). `test_presets.exe` passes.

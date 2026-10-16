@@ -1,0 +1,808 @@
+// openthx-engine for Windows: capture what apps play into a virtual cable,
+// run it through THX Spatial, and play the result on the headphones. The
+// platform-neutral part (settings, app modes, mixing, control) is in core/;
+// this file is the Windows backend: WASAPI, process loopback, the default
+// device, and Razer THX's registry and helper.
+//
+//   openthx-engine [--profiles dir] [--profile name] [--in "CABLE Output"]
+//                  [--out "Px7 S3"] [--volume "CABLE Input"] [--thx "THX Spatial"]
+//                  [--port 47800] [--dll path] [--verbose]
+//   openthx-engine --export-razer dir
+//
+// Profiles are Settings protobufs in --profiles: device.pb and comm.pb hold the
+// device-wide and voice-chat settings, every other *.pb is an app profile.
+//
+// Volume: like RZTHXService, the engine plays full-level audio and mirrors the
+// volume of the --volume playback device (the cable apps play into) onto the
+// headphones' own volume, so the slider means the same as with real THX. In
+// compare mode real THX drives the headphone volume itself.
+//
+// Compare mode (Windows only): the unprocessed input is sent to the real THX
+// Spatial endpoint instead, so the user can switch between openTHX and THX.
+//
+// --export-razer writes Razer THX's stored settings (device, comm and per-app
+// blobs) to a folder, for openTHX on Linux (core/razer.h).
+//
+// Control: line-delimited JSON on 127.0.0.1:<port> (see core/control.cpp).
+// Typing "quit" on stdin also stops the engine.
+
+#include "../thx_apo.h"
+
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <endpointvolume.h>
+#include <audiopolicy.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <mmreg.h>
+#include <ksmedia.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../core/control.h"
+#include "../core/engine.h"
+#include "../core/razer.h"
+#include "../core/settings.h"
+#include "../core/util.h"
+#include "../thx_mfx_resampler.h"
+#include "app_pipes.h"
+
+using namespace openthx;
+
+namespace {
+
+const GUID SUBTYPE_IEEE_FLOAT = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+
+std::wstring widen(const std::string &s) { return std::wstring(s.begin(), s.end()); }
+
+std::string narrow(const wchar_t *w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n - 1 : 0, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+// First active endpoint of `flow` whose friendly name contains `name`.
+IMMDevice *find_device(IMMDeviceEnumerator *en, EDataFlow flow, const std::wstring &name, std::string *found_name = nullptr) {
+    IMMDeviceCollection *all = nullptr;
+    en->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &all);
+    UINT count = 0;
+    all->GetCount(&count);
+    IMMDevice *found = nullptr;
+    for (UINT i = 0; i < count && !found; i++) {
+        IMMDevice *dev = nullptr;
+        IPropertyStore *props = nullptr;
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        all->Item(i, &dev);
+        dev->OpenPropertyStore(STGM_READ, &props);
+        props->GetValue(PKEY_Device_FriendlyName, &pv);
+        if (pv.vt == VT_LPWSTR && wcsstr(pv.pwszVal, name.c_str())) {
+            found = dev;
+            if (found_name) *found_name = narrow(pv.pwszVal);
+        } else {
+            dev->Release();
+        }
+        PropVariantClear(&pv);
+        props->Release();
+    }
+    all->Release();
+    return found;
+}
+
+struct Stream {
+    IAudioClient *client = nullptr;
+    HANDLE event = nullptr;
+    UINT32 buffer_frames = 0;
+    int channels = 0;
+    int rate = kRate;  // render streams at the device rate get THX's resampler
+    IAudioRenderClient *render = nullptr;
+    IAudioCaptureClient *capture = nullptr;
+    std::vector<float> fifo;  // interleaved, 2 channels for render streams
+    bool primed = false;
+    bool lost = false;  // device gone (sleep, Bluetooth reconnect, audio restart)
+};
+
+// Event-driven shared-mode stream. Capture must run at 48 kHz float. A float
+// render device at another rate (44.1 kHz Bluetooth) is opened at its own
+// rate and fed through THX's resampler, as THX's MFX does; any other format
+// gets 48 kHz float converted by Windows.
+bool open_stream(IMMDevice *dev, Stream &s, const char *what, bool render) {
+    dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void **)&s.client);
+    WAVEFORMATEX *mix = nullptr;
+    s.client->GetMixFormat(&mix);
+    auto *ext = (WAVEFORMATEXTENSIBLE *)mix;
+    bool is_float = mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+                    (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && ext->SubFormat == SUBTYPE_IEEE_FLOAT);
+    DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+    if (render && is_float && (int)mix->nSamplesPerSec != kRate) {
+        s.rate = (int)mix->nSamplesPerSec;
+    } else if (!is_float || (int)mix->nSamplesPerSec != kRate) {
+        if (!render) {
+            fprintf(stderr, "openthx: %s runs at %lu Hz; set it to 48000 Hz in Sound settings\n", what, mix->nSamplesPerSec);
+            return false;
+        }
+        WORD ch = mix->nChannels;
+        auto *wf = (WAVEFORMATEXTENSIBLE *)mix;
+        memset(wf, 0, sizeof(*wf));
+        wf->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        wf->Format.nChannels = ch;
+        wf->Format.nSamplesPerSec = kRate;
+        wf->Format.wBitsPerSample = 32;
+        wf->Format.nBlockAlign = (WORD)(ch * 4);
+        wf->Format.nAvgBytesPerSec = kRate * wf->Format.nBlockAlign;
+        wf->Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+        wf->Samples.wValidBitsPerSample = 32;
+        wf->dwChannelMask = ch == 2 ? KSAUDIO_SPEAKER_STEREO : 0;
+        wf->SubFormat = SUBTYPE_IEEE_FLOAT;
+        flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    }
+    s.channels = mix->nChannels;
+    // 40 ms buffers: the cable and the headphones run on separate clocks and
+    // wake us at different times, so leave room for that jitter.
+    HRESULT hr = s.client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400000, 0, mix, nullptr);
+    CoTaskMemFree(mix);
+    if (FAILED(hr)) {
+        fprintf(stderr, "openthx: cannot open %s (0x%08lX)\n", what, (unsigned long)hr);
+        return false;
+    }
+    s.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    s.client->SetEventHandle(s.event);
+    s.client->GetBufferSize(&s.buffer_frames);
+    if (render) {
+        s.client->GetService(__uuidof(IAudioRenderClient), (void **)&s.render);
+        BYTE *buf = nullptr;  // start with a full buffer of silence
+        s.render->GetBuffer(s.buffer_frames, &buf);
+        s.render->ReleaseBuffer(s.buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT);
+    } else {
+        s.client->GetService(__uuidof(IAudioCaptureClient), (void **)&s.capture);
+    }
+    return true;
+}
+
+// Move queued stereo frames into a render stream. Returns false on underrun.
+bool feed(Stream &s) {
+    UINT32 pad = 0;
+    if (FAILED(s.client->GetCurrentPadding(&pad))) {
+        s.lost = true;
+        return true;
+    }
+    UINT32 room = s.buffer_frames - pad;
+    UINT32 have = (UINT32)(s.fifo.size() / 2);
+    // Start (and restart after running dry) with 20 ms queued, so one late
+    // capture packet does not starve the device.
+    if (!s.primed && have >= (UINT32)kBlock * 2) s.primed = true;
+    if (!s.primed) return true;
+    bool ok = true;
+    if (pad < (UINT32)kBlock / 2 && have < room) {
+        ok = false;
+        s.primed = false;
+    }
+    UINT32 n = std::min(room, have);
+    if (!n) return ok;
+    BYTE *buf = nullptr;
+    if (FAILED(s.render->GetBuffer(n, &buf))) {
+        s.lost = true;
+        return true;
+    }
+    auto *out = (float *)buf;
+    for (UINT32 f = 0; f < n; f++)  // stereo source; extra output channels stay silent
+        for (int c = 0; c < s.channels; c++) out[f * s.channels + c] = c < 2 ? s.fifo[f * 2 + c] : 0.0f;
+    s.render->ReleaseBuffer(n, 0);
+    s.fifo.erase(s.fifo.begin(), s.fifo.begin() + (size_t)n * 2);
+    return ok;
+}
+
+// ---- Windows' default output device ----------------------------------------------
+// IPolicyConfig is undocumented but stable since Windows 7; it is what the
+// Sound control panel and tools like SoundSwitch use to change the default.
+
+const CLSID CLSID_PolicyConfigClient = {0x870AF99C, 0x171D, 0x4F9E, {0xAF, 0x0D, 0xE6, 0x3D, 0xF4, 0x0C, 0x2B, 0xC9}};
+const IID IID_IPolicyConfig = {0xF8679F50, 0x850A, 0x41CF, {0x9C, 0x72, 0x43, 0x0F, 0x29, 0x02, 0x90, 0xC8}};
+
+struct IPolicyConfig : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR, WAVEFORMATEX **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat(PCWSTR, INT, WAVEFORMATEX **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ResetDeviceFormat(PCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDeviceFormat(PCWSTR, WAVEFORMATEX *, WAVEFORMATEX *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProcessingPeriod(PCWSTR, INT, PINT64, PINT64) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetProcessingPeriod(PCWSTR, PINT64) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetShareMode(PCWSTR, void *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetShareMode(PCWSTR, void *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyValue(PCWSTR, const PROPERTYKEY &, PROPVARIANT *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPropertyValue(PCWSTR, const PROPERTYKEY &, PROPVARIANT *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(PCWSTR, ERole) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetEndpointVisibility(PCWSTR, INT) = 0;
+};
+
+std::wstring device_id(IMMDevice *dev) {
+    LPWSTR id = nullptr;
+    std::wstring s;
+    if (SUCCEEDED(dev->GetId(&id))) {
+        s = id;
+        CoTaskMemFree(id);
+    }
+    return s;
+}
+
+bool set_default_output(const std::wstring &id) {
+    IPolicyConfig *pc = nullptr;
+    if (id.empty() || FAILED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL, IID_IPolicyConfig, (void **)&pc))) return false;
+    bool ok = SUCCEEDED(pc->SetDefaultEndpoint(id.c_str(), eConsole)) && SUCCEEDED(pc->SetDefaultEndpoint(id.c_str(), eMultimedia));
+    pc->Release();
+    return ok;
+}
+
+// Razer THX's settings as its service stores them in the registry.
+const wchar_t *const kRazerKey = L"Software\\RAZER\\THX Spatial\\Settings";
+
+openthx::Blob read_razer_blob(const std::wstring &sub, const std::wstring &value) {
+    std::wstring key = std::wstring(kRazerKey) + L"\\" + sub;
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), value.c_str(), RRF_RT_REG_BINARY, nullptr, nullptr, &size) != ERROR_SUCCESS || !size)
+        return {};
+    openthx::Blob b(size);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), value.c_str(), RRF_RT_REG_BINARY, nullptr, b.data(), &size) != ERROR_SUCCESS)
+        return {};
+    // The service saves each value with twice its length: the message, then
+    // as many bytes of its heap memory (RE_SERVICE.md). Keep the message.
+    size_t half = b.size() / 2;
+    b.resize(b.size() % 2 == 0 && valid_prefix(openthx::Blob(b.begin(), b.begin() + half)) == half ? half : valid_prefix(b));
+    return b;
+}
+
+// Apps Razer THX keeps per-app settings for (its app list).
+std::vector<std::string> list_razer_apps() {
+    std::vector<std::string> apps;
+    HKEY k;
+    std::wstring key = std::wstring(kRazerKey) + L"\\Apps";
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return apps;
+    wchar_t name[260];
+    for (DWORD i = 0;; i++) {
+        DWORD n = 260;
+        if (RegEnumValueW(k, i, name, &n, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        apps.push_back(narrow(name));
+    }
+    RegCloseKey(k);
+    return apps;
+}
+
+struct RazerRegistry : RazerSource {
+    Blob blob(const std::string &group, const std::string &name) override { return read_razer_blob(widen(group), widen(name)); }
+    std::vector<std::string> apps() override { return list_razer_apps(); }
+};
+
+// RZTHXHelper.exe watches the audio sessions on the THX device and reports
+// them to Razer's service, which pairs each THX stream with its app and serves
+// the app's settings. It crashes now and then (access violation at +0x44ef,
+// releasing a session listener twice). Without it real THX never finds the
+// stream's app and applies only the device settings: no virtual speakers.
+// Started again here when it is not running; apps already playing keep their
+// old sessions until they restart playback.
+void keep_razer_helper_running() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W e = {};
+    e.dwSize = sizeof(e);
+    bool running = false;
+    for (BOOL ok = Process32FirstW(snap, &e); ok && !running; ok = Process32NextW(snap, &e))
+        running = _wcsicmp(e.szExeFile, L"RZTHXHelper.exe") == 0;
+    CloseHandle(snap);
+    if (running) return;
+    wchar_t path[MAX_PATH];
+    GetSystemDirectoryW(path, MAX_PATH);
+    wcscat_s(path, L"\\RZTHXHelper.exe");
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return;
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(path, nullptr, nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        fprintf(stderr, "openthx: RZTHXHelper.exe was not running (real THX had no virtual speakers); started it\n");
+    }
+}
+
+// Render devices openTHX can play to: everything except the cable and the
+// THX Spatial virtual device.
+std::vector<std::string> list_outputs(IMMDeviceEnumerator *en, const std::string &cable, const std::string &thx) {
+    std::vector<std::string> names;
+    IMMDeviceCollection *all = nullptr;
+    if (FAILED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &all))) return names;
+    UINT count = 0;
+    all->GetCount(&count);
+    for (UINT i = 0; i < count; i++) {
+        IMMDevice *dev = nullptr;
+        IPropertyStore *props = nullptr;
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(all->Item(i, &dev)) && SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props)) &&
+            SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
+            std::string n = narrow(pv.pwszVal);
+            if (n.find(cable) == std::string::npos && n.find(thx) == std::string::npos && n.find("VB-Audio") == std::string::npos)
+                names.push_back(n);
+        }
+        PropVariantClear(&pv);
+        if (props) props->Release();
+        if (dev) dev->Release();
+    }
+    all->Release();
+    return names;
+}
+
+// Report which output apps are using now, wherever it was changed.
+void update_mode_from_default(IMMDeviceEnumerator *en, State &st, const std::wstring &cable_id, const std::wstring &thx_id) {
+    IMMDevice *dev = nullptr;
+    std::wstring id;
+    std::string name;
+    if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &dev))) {
+        id = device_id(dev);
+        IPropertyStore *props = nullptr;
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props))) {
+            if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name = narrow(pv.pwszVal);
+            PropVariantClear(&pv);
+            props->Release();
+        }
+        dev->Release();
+    }
+    std::lock_guard<std::mutex> g(st.lock);
+    st.default_output = name;
+    if (!id.empty() && id == cable_id) st.mode = st.bypass ? "bypass" : "openthx";
+    else if (!id.empty() && id == thx_id) st.mode = "thx";
+    else st.mode = "other";
+}
+
+// Loopback on the headphones: the mix Windows sends them, whichever path made it
+// (openTHX or real THX). Polled; levels are digital, before the headphones' volume.
+struct HeadphoneMeter {
+    IAudioClient *client = nullptr;
+    IAudioCaptureClient *capture = nullptr;
+    int channels = 0;
+    double rate = 48000, mean_square = 0;
+    float peak = 0;
+
+    bool open(IMMDevice *dev) {
+        if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void **)&client))) return false;
+        WAVEFORMATEX *mix = nullptr;
+        client->GetMixFormat(&mix);
+        auto *ext = (WAVEFORMATEXTENSIBLE *)mix;
+        bool is_float = mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+                        (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && ext->SubFormat == SUBTYPE_IEEE_FLOAT);
+        channels = mix->nChannels;
+        rate = mix->nSamplesPerSec;
+        HRESULT hr = is_float ? client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2000000, 0, mix, nullptr) : E_FAIL;
+        CoTaskMemFree(mix);
+        if (FAILED(hr) || FAILED(client->GetService(__uuidof(IAudioCaptureClient), (void **)&capture))) return false;
+        client->Start();
+        return true;
+    }
+
+    // Peak decays over ~0.3 s; loudness is a 3 s running mean square.
+    void poll(State &st) {
+        if (!capture) return;
+        UINT32 n = 0;
+        while (SUCCEEDED(capture->GetNextPacketSize(&n)) && n) {
+            BYTE *data = nullptr;
+            DWORD flags = 0;
+            if (FAILED(capture->GetBuffer(&data, &n, &flags, nullptr, nullptr))) {
+                capture = nullptr;  // device gone; the main loop notices on its own streams
+                return;
+            }
+            const float *x = (const float *)data;
+            const double a = 1.0 / (3.0 * rate);
+            for (UINT32 f = 0; f < n; f++) {
+                double sq = 0;
+                for (int c = 0; c < channels; c++) {
+                    float v = (flags & AUDCLNT_BUFFERFLAGS_SILENT) ? 0.0f : x[f * channels + c];
+                    sq += (double)v * v;
+                    peak = std::max(peak, fabsf(v));
+                }
+                mean_square += (sq / channels - mean_square) * a;
+            }
+            peak *= (float)pow(0.001, n / (0.3 * rate));
+            capture->ReleaseBuffer(n);
+        }
+        std::lock_guard<std::mutex> g(st.lock);
+        st.hp_peak = peak;
+        st.hp_rms_db = (float)(10 * log10(mean_square + 1e-12));
+    }
+};
+
+// Per-app volume ordering. With real THX, Windows applies an app's own volume
+// (e.g. TIDAL's slider) after the THX effect, so THX always sees full-level
+// audio. On the cable the volume is applied before openTHX gets the audio, so
+// THX's normalization would boost quiet audio back up. The engine therefore
+// undoes the playing app's volume on input and applies it after THX. Exact for
+// one app; with several apps mixed on the cable the loudest app's volume is used.
+struct AppVolume {
+    IAudioSessionManager2 *manager = nullptr;
+
+    void open(IMMDevice *cable) {
+        if (cable) cable->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void **)&manager);
+    }
+
+    void update(State &st) {
+        float best = -1;
+        std::string name;
+        IAudioSessionEnumerator *list = nullptr;
+        if (!manager || FAILED(manager->GetSessionEnumerator(&list))) return;
+        int count = 0;
+        list->GetCount(&count);
+        for (int i = 0; i < count; i++) {
+            IAudioSessionControl *ctl = nullptr;
+            if (FAILED(list->GetSession(i, &ctl))) continue;
+            AudioSessionState state;
+            IAudioSessionControl2 *ctl2 = nullptr;
+            ISimpleAudioVolume *vol = nullptr;
+            if (SUCCEEDED(ctl->GetState(&state)) && state == AudioSessionStateActive &&
+                SUCCEEDED(ctl->QueryInterface(__uuidof(IAudioSessionControl2), (void **)&ctl2)) &&
+                ctl2->IsSystemSoundsSession() != S_OK &&
+                SUCCEEDED(ctl->QueryInterface(__uuidof(ISimpleAudioVolume), (void **)&vol))) {
+                float v = 1;
+                BOOL mute = FALSE;
+                vol->GetMasterVolume(&v);
+                vol->GetMute(&mute);
+                if (mute) v = 0;
+                if (v > best) {
+                    best = v;
+                    DWORD pid = 0;
+                    ctl2->GetProcessId(&pid);
+                    name = process_name(pid);
+                }
+            }
+            if (vol) vol->Release();
+            if (ctl2) ctl2->Release();
+            ctl->Release();
+        }
+        list->Release();
+        if (best < 0) return;  // nothing playing: keep the last known volume
+        std::lock_guard<std::mutex> g(st.lock);
+        st.app_volume = best;
+        st.app_name = name;
+    }
+
+    static std::string process_name(DWORD pid) {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!h) return "";
+        wchar_t path[MAX_PATH];
+        DWORD n = MAX_PATH;
+        std::string out;
+        if (QueryFullProcessImageNameW(h, 0, path, &n)) {
+            const wchar_t *base = wcsrchr(path, L'\\');
+            out = narrow(base ? base + 1 : path);
+        }
+        CloseHandle(h);
+        return out;
+    }
+};
+
+// THX hosted in this process.
+struct ThxLocal : ThxBackend {
+    ThxApo apo;
+    std::wstring dll;
+    explicit ThxLocal(std::wstring path) : dll(std::move(path)) {}
+    bool load() override {
+        apo.verbose = verbose;
+        return apo.load(dll.c_str());
+    }
+    void set_settings(const Blob &stream, const Blob &device, const Blob &comm) override { apo.set_settings(stream, device, comm); }
+    bool start(int in_channels, int frames) override { return apo.start(in_channels, frames); }
+    void process(const float *in, float *out) override { apo.process(in, out); }
+    void stop() override { apo.stop(); }
+    void set_enabled(bool on) override { apo.set_enabled(on); }
+};
+
+struct WindowsAudio : AudioBackend {
+    std::wstring dll;
+    std::wstring cable_id, thx_id;  // Windows' outputs for openTHX and for real THX
+
+    std::unique_ptr<ThxBackend> make_thx() override { return std::make_unique<ThxLocal>(dll); }
+
+    std::unique_ptr<AppPipe> open_capture(const AppSession &a, int channels) override {
+        auto p = std::make_unique<CapturePipe>();
+        p->client = open_process_loopback(a.pid, channels, p->event);
+        if (!p->client || FAILED(p->client->GetService(__uuidof(IAudioCaptureClient), (void **)&p->capture))) {
+            fprintf(stderr, "openthx: cannot capture %s (pid %lu)\n", a.exe.c_str(), (unsigned long)a.pid);
+            return nullptr;
+        }
+        p->client->Start();
+        return p;
+    }
+
+    std::map<uint32_t, uint32_t> parent_pids() override { return openthx::parent_pids(); }
+
+    // Compare = switching Windows' output between the cable (openTHX) and the
+    // real THX Spatial device, so apps go through one or the other. Called on
+    // the control server's thread.
+    void set_output(bool thx) override {
+        static thread_local HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        (void)com;
+        set_default_output(thx ? thx_id : cable_id);
+    }
+};
+
+}  // namespace
+
+// Started at logon (not by the app): when the devices are missing or go
+// away, start a fresh engine a few seconds later instead of stopping, since
+// no app is there to do it.
+int relaunch_later(bool managed, int code) {
+    if (managed) return code;
+    fprintf(stderr, "openthx: starting again in 5 s\n");
+    Sleep(5000);
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(nullptr, GetCommandLineW(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return code;
+}
+
+int main(int argc, char **argv) {
+    std::string in_name = "CABLE Output", out_name, vol_name = "CABLE Input", thx_name = "THX Spatial";
+    std::string profiles_dir = "profiles", profile = kRazerDevice, export_dir;
+    // THX's DLL: openTHX's own copy (thx\ next to engine\), so it keeps
+    // working without Razer THX installed; else the one Razer installed.
+    std::wstring dll = L"C:\\Windows\\System32\\RZTHXHPAPO.dll";
+    {
+        wchar_t exe[MAX_PATH];
+        DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dir(exe, n);
+        dir = dir.substr(0, dir.find_last_of(L'\\'));
+        for (std::wstring candidate : {dir + L"\\..\\thx\\RZTHXHPAPO.dll", dir + L"\\RZTHXHPAPO.dll"})
+            if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                dll = candidate;
+                break;
+            }
+    }
+    int port = 47800;
+    bool verbose = false, profile_given = false, managed = false;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
+        if (a == "--in") in_name = next();
+        else if (a == "--out") out_name = next();
+        else if (a == "--volume") vol_name = next();
+        else if (a == "--thx") thx_name = next();
+        else if (a == "--profiles") profiles_dir = next();
+        else if (a == "--profile") profile = next(), profile_given = true;
+        else if (a == "--port") port = atoi(next().c_str());
+        else if (a == "--dll") dll = widen(next());
+        else if (a == "--verbose") verbose = true;
+        else if (a == "--managed") managed = true;  // started by the app, which restarts it
+        else if (a == "--export-razer") export_dir = next();
+        else {
+            fprintf(stderr, "unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+
+    RazerRegistry razer;
+    if (!export_dir.empty()) return export_razer(razer, export_dir) ? 0 : 1;
+
+    fprintf(stderr, "openthx: THX DLL %s\n", narrow(dll.c_str()).c_str());
+
+    // One engine per user session: a second one would play everything twice.
+    HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\openTHXEngine");
+    if (single && GetLastError() == ERROR_ALREADY_EXISTS) {
+        fprintf(stderr, "openthx: another engine is already running\n");
+        return 4;
+    }
+
+    WindowsAudio audio;
+    audio.dll = dll;
+    Engine eng(audio, razer, profiles_dir);
+    State &st = eng.st;
+    eng.verbose = verbose;
+    eng.own_pid = GetCurrentProcessId();
+    eng.max_pipes = MAXIMUM_WAIT_OBJECTS - 1;
+    if (!eng.init(profile, profile_given)) return 1;
+
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator *en = nullptr;
+    CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&en);
+    IMMDevice *cable_dev = find_device(en, eRender, widen(vol_name), &st.input_name);
+    st.outputs = list_outputs(en, vol_name, thx_name);
+    // Started without --out (e.g. at logon): the headphones picked in the app.
+    if (out_name.empty()) {
+        auto saved = read_lines(join(profiles_dir, "output.txt"));
+        if (!saved.empty()) out_name = saved.front();
+    }
+    // The headphones: as asked, else Windows' default output if it is a real
+    // device, else the first real device.
+    IMMDevice *out_dev = out_name.empty() ? nullptr : find_device(en, eRender, widen(out_name), &st.output_name);
+    if (!out_dev && !out_name.empty()) fprintf(stderr, "openthx: output '%s' not found\n", out_name.c_str());
+    if (!out_dev) {
+        IMMDevice *def = nullptr;
+        std::string def_name;
+        if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &def))) {
+            IPropertyStore *props = nullptr;
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(def->OpenPropertyStore(STGM_READ, &props)) && SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) &&
+                pv.vt == VT_LPWSTR)
+                def_name = narrow(pv.pwszVal);
+            PropVariantClear(&pv);
+            if (props) props->Release();
+            def->Release();
+        }
+        std::string pick = std::find(st.outputs.begin(), st.outputs.end(), def_name) != st.outputs.end() ? def_name
+                           : st.outputs.empty()                                                       ? ""
+                                                                                                     : st.outputs.front();
+        if (!pick.empty()) out_dev = find_device(en, eRender, widen(pick), &st.output_name);
+    }
+    if (!cable_dev || !out_dev) {
+        fprintf(stderr, "openthx: output device '%s' not found\n", !cable_dev ? vol_name.c_str() : out_name.c_str());
+        return relaunch_later(managed, 1);
+    }
+    IAudioEndpointVolume *volume = nullptr, *out_volume = nullptr;
+    cable_dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&volume);
+    out_dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void **)&out_volume);
+    AppVolume app_volume;  // the app shown in the UI: the loudest one playing
+    app_volume.open(cable_dev);
+    IAudioSessionManager2 *sessions = app_volume.manager;
+    // Apps are captured with the cable's channel count, so Windows does not
+    // downmix them (games see 7.1 speakers on the cable).
+    int channels = 2;
+    {
+        IAudioClient *probe = nullptr;
+        WAVEFORMATEX *mix = nullptr;
+        if (SUCCEEDED(cable_dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void **)&probe)) && SUCCEEDED(probe->GetMixFormat(&mix))) {
+            channels = std::min<int>(mix->nChannels, 8);
+            CoTaskMemFree(mix);
+        }
+        if (probe) probe->Release();
+        st.cable_channels = channels;
+    }
+    eng.channels = channels;
+
+    Stream ren;
+    if (!open_stream(out_dev, ren, "output", true)) return relaunch_later(managed, 1);
+    audio.cable_id = device_id(cable_dev);
+    if (IMMDevice *d = find_device(en, eRender, widen(thx_name))) audio.thx_id = device_id(d);
+    {
+        std::lock_guard<std::mutex> g(st.lock);
+        st.thx_available = !audio.thx_id.empty();
+    }
+    fprintf(stderr, "openthx: apps on %s -> THX -> %s%s\n", st.input_name.c_str(), st.output_name.c_str(),
+            st.thx_available ? " (compare with real THX available)" : "");
+
+    // Load the DLL once up front, so a missing or different DLL is reported now.
+    {
+        ThxApo probe;
+        probe.verbose = verbose;
+        if (!probe.load(dll.c_str())) return 1;
+    }
+    // THX's MFX resampler, one per ear, when the headphones run at another rate.
+    ThxMfxResampler resample[2];
+    const int out_block = (int)((float)ren.rate / 100.0 + 0.5);  // frames per 10 ms block, as the MFX computes it
+    std::vector<float> ear_in(kBlock), ear_out(out_block);
+    if (ren.rate != kRate) {
+        std::vector<float> table(ThxMfxResampler::kTable);
+        bool exact = thx_mfx_table_from_dll(GetModuleHandleW(dll.c_str()), kRate, table.data());
+        for (auto &r : resample) r.init(kRate, exact ? table.data() : nullptr);
+        fprintf(stderr, "openthx: output at %d Hz through THX's resampler (%s table)\n", ren.rate, exact ? "DLL" : "formula");
+    }
+    fprintf(stderr, "openthx: running, %d -> 2 channels per app, output %d Hz, control on 127.0.0.1:%d. Type 'quit' to stop.\n",
+            channels, ren.rate, port);
+
+    std::atomic<bool> quit{false};
+    std::thread server([&]() { control_server(st, audio, port, quit); });
+    std::thread console([&]() {  // stdin may be closed when started without a console
+        std::string line;
+        while (!quit && std::getline(std::cin, line))
+            if (line == "quit") quit = true;
+    });
+
+    const size_t max_queue = (size_t)kBlock * 2 * 10;  // > 100 ms queued: the clocks drifted apart
+    int exit_code = 0;
+    HeadphoneMeter meter;
+    if (!meter.open(out_dev)) fprintf(stderr, "openthx: headphone level meter unavailable\n");
+    ren.client->Start();
+    ULONGLONG last_default_check = 0, last_app_check = 0, last_helper_check = 0;
+    while (!quit) {
+        if (ren.lost) {
+            // Streams on a vanished device never recover; exit so the app (or
+            // relaunch_later) starts a fresh engine on the devices there now.
+            fprintf(stderr, "openthx: audio device lost (output); exiting\n");
+            exit_code = 3;
+            break;
+        }
+        std::vector<HANDLE> events = {ren.event};
+        for (auto &p : eng.pipes)
+            if (auto *c = dynamic_cast<CapturePipe *>(p.get())) events.push_back(c->event);
+        DWORD w = WaitForMultipleObjects((DWORD)std::min<size_t>(events.size(), MAXIMUM_WAIT_OBJECTS), events.data(), FALSE, 200);
+        meter.poll(st);
+        if (GetTickCount64() - last_app_check > 50) {
+            last_app_check = GetTickCount64();
+            app_volume.update(st);
+            update_mode_from_default(en, st, audio.cable_id, audio.thx_id);
+            eng.on_output_mode();
+            eng.handle_import();
+            eng.follow_apps(list_sessions(sessions));
+        }
+        if (GetTickCount64() - last_default_check > 500) {  // headphone volume, for the level display
+            float scalar = 0, db = 0;
+            BOOL mute = FALSE;
+            if (out_volume) {
+                out_volume->GetMasterVolumeLevelScalar(&scalar);
+                out_volume->GetMasterVolumeLevel(&db);
+                out_volume->GetMute(&mute);
+            }
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                st.hp_volume = mute ? 0 : scalar;
+                st.hp_volume_db = mute ? -120 : db;
+            }
+            last_default_check = GetTickCount64();
+        }
+        if (st.thx_available && GetTickCount64() - last_helper_check > 2000) {
+            last_helper_check = GetTickCount64();
+            keep_razer_helper_running();
+        }
+        if (w == WAIT_OBJECT_0) {
+            if (!feed(ren)) {
+                std::lock_guard<std::mutex> g(st.lock);
+                st.underruns++;
+            }
+            // Only the test sound runs on the output's clock; apps wake the
+            // loop with their own capture events.
+            if (!eng.test_busy()) continue;
+        }
+        eng.drain();
+        eng.apply_control();
+        eng.speaker_test();
+        eng.mix([&](const std::vector<float> &out) {
+            // Mirror the cable slider onto the headphones while the cable is the
+            // output (with real THX, its service sets the headphone volume).
+            if (volume && out_volume && (eng.mode == "openthx" || eng.mode == "bypass")) {
+                float level = 0.0f, current = -1.0f;
+                BOOL mute = FALSE, current_mute = FALSE;
+                volume->GetMasterVolumeLevelScalar(&level);
+                volume->GetMute(&mute);
+                out_volume->GetMasterVolumeLevelScalar(&current);
+                out_volume->GetMute(&current_mute);
+                if (fabsf(level - current) > 0.001f) out_volume->SetMasterVolumeLevelScalar(level, nullptr);
+                if (mute != current_mute) out_volume->SetMute(mute, nullptr);
+                std::lock_guard<std::mutex> g(st.lock);
+                st.gain = mute ? 0.0f : level;
+            }
+            if (ren.rate == kRate) {
+                ren.fifo.insert(ren.fifo.end(), out.begin(), out.end());
+            } else {
+                size_t at = ren.fifo.size();
+                ren.fifo.resize(at + (size_t)out_block * 2);
+                for (int c = 0; c < 2; c++) {
+                    for (int f = 0; f < kBlock; f++) ear_in[f] = out[f * 2 + c];
+                    resample[c].push(ear_in.data(), kBlock);
+                    resample[c].pull(ear_out.data(), out_block, kRate, ren.rate);
+                    for (int f = 0; f < out_block; f++) ren.fifo[at + f * 2 + c] = ear_out[f];
+                }
+            }
+        });
+        if (ren.fifo.size() > max_queue) {
+            ren.fifo.erase(ren.fifo.begin(), ren.fifo.end() - (size_t)kBlock * 2 * 2);
+            std::lock_guard<std::mutex> g(st.lock);
+            st.glitches++;  // audio dropped: the clocks drifted apart
+        }
+    }
+    quit = true;
+    ren.client->Stop();
+    eng.pipes.clear();
+    server.join();
+    console.detach();
+    return exit_code == 3 ? relaunch_later(managed, exit_code) : exit_code;
+}
