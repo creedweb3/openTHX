@@ -519,7 +519,8 @@ bool ThxApo::start(int in_channels, int frames) {
     if (FAILED(locked)) return false;
     m.running = true;
 
-    for (int i = 0; i < 300 && !svc.stream_fetches; i++) Sleep(10);
+    const int polls = 3000 / poll_ms;
+    for (int i = 0; i < polls && !svc.stream_fetches; i++) Sleep(poll_ms);
     if (!svc.stream_fetches) {
         fprintf(stderr, "openthx: THX never asked for its settings\n");
         return false;
@@ -533,7 +534,7 @@ bool ThxApo::start(int in_channels, int frames) {
             svc.stream = m.stream;
         }
         apply_update();
-        for (int i = 0; i < 300 && svc.stream_fetches == before; i++) Sleep(10);
+        for (int i = 0; i < polls && svc.stream_fetches == before; i++) Sleep(poll_ms);
         for (int i = 0; i < 20; i++) process(silence.data(), scratch.data());
     }
     // Switched off: make sure THX has read that before real audio arrives.

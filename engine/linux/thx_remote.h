@@ -9,6 +9,7 @@
 
 #include <sys/types.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -31,23 +32,45 @@ public:
     // One request and its reply. Returns the reply's status (0 = ok) or -1
     // when the host is gone; the reply payload after the status is in `reply`.
     int call(uint16_t type, uint16_t instance, const void *payload, uint32_t len, std::vector<uint8_t> &reply);
+    // A request for an instance: waited for (call) unless `async`, else
+    // sent and its reply read later; a failure is logged then.
+    bool request(uint16_t type, uint16_t instance, const void *payload, uint32_t len);
+    // Read the replies that have arrived, without waiting.
+    void poll();
+    // Whether START for `instance` has finished (ms: how long it took).
+    bool started(uint16_t instance, uint32_t &ms) const;
+    bool start_failed(uint16_t instance) const;
 
     // One block for each instance in one round trip: in[i] is
     // frames x channels of thx[i], out[i] gets frames x 2.
     bool process_batch(ThxRemote *const *thx, const float *const *in, float *const *out, int n);
 
     uint16_t new_id() { return next_id_++; }
+    pid_t pid() const { return pid_; }
 
     // From HELLO: what the DLL sees in the host.
     uint8_t dll_sha256[32] = {};
     uint32_t mxcsr = 0, cpuid1_ecx = 0, cpuid7_ebx = 0, xcr0 = 0;
+    // The engine's worker: instance requests do not wait for the host, and
+    // an instance plays once THX has started (docs/LINUX_PORT.md 2.3).
+    bool async = false;
 
 private:
+    bool send(uint16_t type, uint16_t instance, const void *payload, uint32_t len);
+    bool read_reply();  // one reply into the fields below; an async one is handled
+    void lost();
+
     pid_t pid_ = -1;
     int to_host_ = -1, from_host_ = -1;
     uint32_t seq_ = 0;
     uint16_t next_id_ = 1;
-    std::vector<uint8_t> buf_, batch_, reply_;
+    std::vector<uint8_t> buf_, batch_, batch_reply_;
+    std::vector<uint8_t> reply_;  // the payload of the last reply read
+    ipc::FrameHeader last_{};
+    int32_t last_status_ = 0;
+    std::map<uint32_t, ipc::FrameHeader> pending_;  // async requests by seq
+    std::map<uint16_t, uint32_t> started_;          // instance -> START ms
+    std::map<uint16_t, bool> start_failed_;
 };
 
 class ThxRemote : public ThxBackend {
@@ -58,6 +81,8 @@ public:
     bool load() override;
     void set_settings(const Blob &stream, const Blob &device, const Blob &comm) override;
     bool start(int in_channels, int frames) override;
+    // Until THX has started (async host), blocks wait here and silence comes
+    // out; then they play in order, so this app is late by that much.
     void process(const float *in, float *out) override;
     void stop() override;
     void set_enabled(bool on) override;
@@ -70,8 +95,9 @@ public:
 private:
     ThxHost &host_;
     uint16_t id_;
-    bool loaded_ = false;
+    bool loaded_ = false, ready_ = false, failed_ = false;
     int channels_ = 0, frames_ = 0;
+    std::vector<float> waiting_;  // blocks that came before THX had started
     std::vector<uint8_t> reply_;
 };
 

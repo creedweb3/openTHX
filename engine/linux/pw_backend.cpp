@@ -4,11 +4,14 @@
 #include <pipewire/filter.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/props.h>
+#include <spa/support/thread.h>
 #include <spa/pod/builder.h>
 #include <spa/pod/iter.h>
 #include <spa/utils/defs.h>
 #include <spa/utils/result.h>
 
+#include <pthread.h>
+#include <sched.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
 
@@ -126,6 +129,7 @@ bool PwAudio::start(const std::string &out) {
         if (eq != std::string::npos && line[0] != '#') aliases_[line.substr(0, eq)] = line.substr(eq + 1);
     }
     scratch_.resize((size_t)kMaxQuantum * kChannels);
+    zeros_.assign((size_t)kBlock * kChannels, 0.0f);
     wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 
     pw_init(nullptr, nullptr);
@@ -593,6 +597,16 @@ void PwAudio::update_state(State &st) {
     st.glitches = glitches.load();
 }
 
+int PwAudio::acquire_rt(int priority) {
+    pw_thread_loop_lock(loop_);
+    auto *utils = (spa_thread_utils *)pw_context_get_object(context_, SPA_TYPE_INTERFACE_ThreadUtils);
+    pw_thread_loop_unlock(loop_);
+    if (utils) return spa_thread_utils_acquire_rt(utils, (spa_thread *)pthread_self(), priority);
+    sched_param sp{};
+    sp.sched_priority = priority;
+    return -pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+}
+
 // ---------------------------------------------------------------- data thread
 
 // Real time: append each app's quantum to its ring, play a quantum of the
@@ -600,6 +614,13 @@ void PwAudio::update_state(State &st) {
 void PwAudio::on_process(spa_io_position *pos) {
     uint32_t n = pos->clock.duration;
     rate.store(pos->clock.rate.denom, std::memory_order_relaxed);
+    quantum.store(n, std::memory_order_relaxed);
+    if (data_priority.load(std::memory_order_relaxed) < 0) {
+        int policy = sched_getscheduler(0) & ~SCHED_RESET_ON_FORK;
+        sched_param sp{};
+        sched_getparam(0, &sp);
+        data_priority.store(policy == SCHED_FIFO || policy == SCHED_RR ? sp.sched_priority : 0);
+    }
     if (n <= kMaxQuantum) {
         in_process_.store(true);
         for (auto &s : slots_) {
@@ -609,12 +630,22 @@ void PwAudio::on_process(spa_io_position *pos) {
                 const float *b = (const float *)pw_filter_get_dsp_buffer(t->port[c], n);
                 for (uint32_t f = 0; f < n; f++) scratch_[f * kChannels + c] = b ? b[f] : 0.0f;
             }
+            if (t->next != pos->clock.position) {
+                // First audio: from the grid line before it. After a pause:
+                // what keeps the blocks already queued on the grid.
+                int64_t off = t->next == UINT64_MAX ? (int64_t)pos->clock.position : (int64_t)(pos->clock.position - t->next);
+                size_t pad = (size_t)(((off % kBlock) + kBlock) % kBlock) * kChannels;
+                if (!t->ring.push(zeros_.data(), pad)) glitches.fetch_add(1, std::memory_order_relaxed);
+            }
+            t->next = pos->clock.position + n;
             if (!t->ring.push(scratch_.data(), (size_t)n * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);  // audio lost
         }
         in_process_.store(false);
 
         float *l = (float *)pw_filter_get_dsp_buffer(out_port_[0], n), *r = (float *)pw_filter_get_dsp_buffer(out_port_[1], n);
         size_t want = (size_t)n * 2, have = out.size();
+        if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
+        if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
         // One block primed (docs 1.6), so a late reply from Wine is not an underrun.
         if (!primed_ && have >= want + kBlock * 2) {
             primed_ = true;

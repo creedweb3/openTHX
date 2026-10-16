@@ -96,6 +96,10 @@ public:
     bool verbose = false;           // THX's trace for app pipes
     uint32_t own_pid = 0;           // never captured: that is openTHX's own output
     size_t max_pipes = SIZE_MAX;    // no new app while this many pipes run
+    // The captures get their audio in the same cycles and on one grid of
+    // blocks (Linux): mix never waits for an app that is short, which can
+    // only be one that stopped.
+    bool lockstep = false;
     std::string mode;               // State::mode as of the last apply_control
     std::vector<std::unique_ptr<AppPipe>> pipes;
 

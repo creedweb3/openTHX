@@ -597,3 +597,93 @@ engine; the unit under a real `systemd --user` session with PipeWire; the
 engine reading the imported snapshot. Open for M7: the install layout
 (`engine/openthx-engine` needs `openthx-thxhost.exe` one folder up, at
 `<root>/openthx-thxhost.exe`, or an explicit `--thxhost`).
+
+## Result of milestone M4 (2026-10-16): RT, latency, xruns tuned; L4 6/8 in WSL2, L6 not run
+
+Changes:
+- Host (`engine/wine/thxhost.cpp`): a setup thread (`othx-setup`) runs
+  CREATE, DESTROY, SETTINGS, ENABLE, START and STOP in order; the main
+  thread (`othx-rt`) runs HELLO and PROCESS_BATCH, so an app whose THX
+  starts no longer holds up the others. HELLO loads the DLL (a probe
+  instance, as the Windows engine does), so the first app does not wait
+  82 ms for it. THX's own threads are created on the setup thread and
+  inherit its name, so only the processing thread is `othx-rt`.
+- `ThxApo::poll_ms` (default 10, Windows unchanged): how often `start()`
+  checks that THX read its settings. The host uses 1 ms: START 25 ms -> 9 ms
+  median, same output (SHA-256 equal).
+- Engine IPC (`engine/linux/thx_remote.*`): `ThxHost::async` (set by the
+  engine, not by the offline tests): instance requests are sent without
+  waiting; replies are matched by seq. Until START's reply is in, an app's
+  blocks wait in `ThxRemote` and silence comes out; then they play in order,
+  so that app (only) is late by 1-3 blocks (10-30 ms) for the rest of its
+  stream. The worker never blocks on THX setup.
+- Real time (section 2.3): the worker gets SCHED_FIFO one below PipeWire's
+  data thread through PipeWire's RT module (`spa_thread_utils`, so RTKit
+  works for it); the host's `othx-rt` thread gets the same with
+  `sched_setscheduler` (needs CAP_SYS_NICE or RLIMIT_RTPRIO: the
+  `realtime` group, realtime-privileges package; RTKit is not asked for
+  the Wine thread). WSL2 as root: data thread 83, worker 82, host 82.
+  `WINEDEBUG=-all` is set unless given.
+- Block grid (`Tap::next`, `Engine::lockstep`): the core waited up to 30 ms
+  for an app that was short of a block, which on Linux only starved the
+  output (one underrun at every app start and stop: the new app's blocks
+  were up to a block out of phase with the others'). Now the data thread
+  puts every tap on one 480-frame grid of the graph clock
+  (`clock.position`): an app's first audio, or audio after a pause, gets up
+  to 479 frames of silence first. All apps' blocks then fill in the same
+  cycle and the core (with `lockstep`, Linux only; Windows unchanged) never
+  waits. An app that starts its sound on the grid gives THX the blocks
+  test_offline gives it.
+- `OPENTHX_STATS=<s>`: the worker's time per wake-up (p50/p99/p99.9/max)
+  and the mix queued for the data thread (the engine's output latency).
+- Tests: `tools/linux_m4/run_l4.sh` (L4), `l4_compare.py`,
+  `make_l4_refs.py` (Windows: the signals without their 100 leading silent
+  blocks, `captures/reference/l4/`, rendered by the kit's test_offline.exe
+  with the real DLL, THX Spatial Audio and crisp). `test_pw play --align
+  480` starts the file on the grid after 1 s of silence (it reads the
+  driver's `spa_io_position`; `pw_time.ticks` is not the graph position);
+  both test_pw modes print the graph position of their first frame.
+
+Results in Arch WSL2 (as M3; quantum 256, the stand-in headphones drive):
+
+| Test | Result |
+|---|---|
+| L1 (S1 kit, M1 set) with the setup thread, preload, 1 ms polling | 7/7, 78/78 byte-identical |
+| L2 (quanta 128, 480, 1024) | 36/36 |
+| L3 | 26-27/27 per run; failures seen: the two-apps dump count (PipeWire reuses node ids, so a later stream's dump overwrites an earlier one: test artifact), M3's "headphones = Windows engine output" check when the phases happen to match (Game71 was in Stereo, not THX Spatial Audio, see below), and before the re-pad fix, inputs shifted by a quantum (below) |
+| L4: 6 signals in THX Spatial Audio, 2 in crisp, vs the native Windows render | 6/8 bit-identical for the whole render (loud_noise, quiet_music, transients, mono, surround_71 spatial; quiet_music crisp). Failing in the one run after the fixes: silence_reset spatial, loud_noise crisp (not rerun, timeboxed) |
+| Latency, app buffer to headphones (graph frames, L4) | 38-59 ms (1824-2848 frames); the graph alone (stream straight to the headphones) 5.3 ms (one quantum) |
+| Engine output queue (OPENTHX_STATS) | 12.7-29 ms; worker p99.9 0.5-2.8 ms, max 2.84 ms |
+| Underruns / glitches through app start, stop, two apps | 0 / 0 (before: one underrun per app start and per app stop) |
+| THX START seen by an app | 9-31 ms, 1-3 blocks waited |
+
+The latency is above section 2.2's 25-35 ms: the output queue keeps one
+primed block plus up to a block of grid (12-25 ms), the app's re-block
+waits up to 10 ms, and an app is a further 10-30 ms late after its THX
+start. Lowering the priming is possible once a real RT machine shows the
+worker's margins (p99.9 is under 3 ms of a 5.3 ms quantum here).
+
+Corrections to M3's notes: an app not in apps.txt plays in Stereo
+(`effective_mode`), not THX Spatial Audio; run_l3.sh's Game71.exe was in
+Stereo, run_l4.sh sets the modes it tests.
+
+Open, to check on a real Arch machine:
+- **Skipped quantum at app start.** In WSL2, about once per engine run
+  (seen in 4 of 4 instrumented L3 runs, at the first app's pipe open, and
+  once at a later app's), a tap misses exactly one quantum (256 frames)
+  right after its pipe opens: the stream's node is reported not running for
+  that cycle (7 such cycles counted in one run, mostly at stream ends), and
+  once all 8 of its port buffers were missing. In the leading silence it
+  is harmless; when it fell inside the audio (before the re-pad fix the
+  re-pad also used `position % 480` instead of `(position - next) mod 480`)
+  THX's input was shifted. The fix keeps the grid; the lost quantum
+  remains. Suspected cause: WSL2's virtual timing and node state updates
+  reaching the engine a cycle late. On real hardware: count it (log the
+  taps' gaps), and if it stays, gate on the port buffers instead of the
+  node state.
+- L4's two failing cases (silence_reset spatial, loud_noise crisp): rerun;
+  if they still differ, look for the above in the middle of the signal.
+- L6 (2 h multi-app endurance, 0 underruns at idle): not run (timeboxed).
+- RT for the Wine thread without root (realtime group or RTKit), worker
+  margins and xruns with a real driver, at the hardware's quantum; latency
+  with a real device (ALSA period adds 1-2 quanta); pipewire-pulse apps.

@@ -2,6 +2,12 @@
 // engine. Started by the engine under Wine, it reads requests (core/thx_ipc.h)
 // on stdin and writes replies on stdout until stdin closes. THX's messages and
 // the trace go to stderr. docs/LINUX_PORT.md sections 1 and 2.
+//
+// Threads: the main thread ("othx-rt", raised to real time by the engine)
+// reads every request and runs HELLO and PROCESS_BATCH; a setup thread
+// ("othx-setup") runs the other requests in order, so a THX instance that
+// starts (tens of ms) does not hold up the other apps' audio. THX's own
+// threads are created on the setup thread and inherit its name.
 
 #include "../core/thx_ipc.h"
 #include "../thx_apo.h"
@@ -11,11 +17,15 @@
 #include <intrin.h>
 #include <xmmintrin.h>
 
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace openthx;
@@ -53,6 +63,13 @@ struct Instance {
 std::wstring dll_path = L"C:\\Windows\\System32\\RZTHXHPAPO.dll";
 bool verbose = false;
 std::map<uint16_t, std::unique_ptr<Instance>> instances;
+std::mutex instances_lock, write_lock;
+
+Instance *find(uint16_t id) {
+    std::lock_guard<std::mutex> g(instances_lock);
+    auto it = instances.find(id);
+    return it == instances.end() ? nullptr : it->second.get();
+}
 
 // What the DLL will see: its hash, and the CPU and floating-point state
 // that pick and shape Intel IPP's code path.
@@ -95,8 +112,7 @@ Blob take_blob(const uint8_t *&p, const uint8_t *end) {
 
 // Run one request; append the reply payload after the status to `out`.
 int32_t handle(const FrameHeader &h, const std::vector<uint8_t> &in, std::vector<uint8_t> &out) {
-    auto it = instances.find(h.instance);
-    Instance *inst = it == instances.end() ? nullptr : it->second.get();
+    Instance *inst = find(h.instance);
     switch (h.type) {
     case HELLO: {
         if (in.empty()) return 1;
@@ -107,20 +123,31 @@ int32_t handle(const FrameHeader &h, const std::vector<uint8_t> &in, std::vector
             MultiByteToWideChar(CP_UTF8, 0, (const char *)in.data() + 1, (int)in.size() - 1, &dll_path[0], n);
         }
         hello(out);
-        return 0;
+        // Load the DLL now, as the Windows engine does at start-up, so the
+        // first app does not wait for it.
+        ThxApo probe;
+        probe.verbose = verbose;
+        return probe.load(dll_path.c_str()) ? 0 : 2;
     }
     case CREATE: {
         if (inst) return 1;
         auto made = std::make_unique<Instance>();
         made->apo.verbose = verbose;
+        made->apo.poll_ms = 1;  // START in about 9 ms instead of 25
         if (!made->apo.load(dll_path.c_str())) return 2;
+        std::lock_guard<std::mutex> g(instances_lock);
         instances[h.instance] = std::move(made);
         return 0;
     }
-    case DESTROY:
-        if (!inst) return 1;
+    case DESTROY: {
+        std::unique_ptr<Instance> gone;  // destroyed outside the lock
+        std::lock_guard<std::mutex> g(instances_lock);
+        auto it = instances.find(h.instance);
+        if (it == instances.end()) return 1;
+        gone.swap(it->second);
         instances.erase(it);
         return 0;
+    }
     case SETTINGS: {
         if (!inst) return 1;
         const uint8_t *p = in.data(), *end = p + in.size();
@@ -160,21 +187,57 @@ int32_t handle(const FrameHeader &h, const std::vector<uint8_t> &in, std::vector
             if (end - p < 4) return 1;
             memcpy(&id, p, 4);
             p += 4;
-            auto f = instances.find((uint16_t)id);
-            if (f == instances.end() || !f->second->frames) return 1;
-            Instance &x = *f->second;
-            size_t in_bytes = (size_t)x.frames * x.channels * sizeof(float), out_bytes = (size_t)x.frames * 2 * sizeof(float);
+            Instance *x = find((uint16_t)id);
+            if (!x || !x->frames) return 1;
+            size_t in_bytes = (size_t)x->frames * x->channels * sizeof(float), out_bytes = (size_t)x->frames * 2 * sizeof(float);
             if ((size_t)(end - p) < in_bytes) return 1;
             size_t at = out.size();
             out.resize(at + 4 + out_bytes);
             memcpy(&out[at], &id, 4);
-            x.apo.process((const float *)p, (float *)&out[at + 4]);  // ThxApo copies in and out, so alignment is free
+            x->apo.process((const float *)p, (float *)&out[at + 4]);  // ThxApo copies in and out, so alignment is free
             p += in_bytes;
         }
         return 0;
     }
     }
     return 1;
+}
+
+void reply(const FrameHeader &h, int32_t status, std::vector<uint8_t> &out) {
+    if (status) out.resize(sizeof(FrameHeader) + 4);
+    FrameHeader r{kMagic, (uint16_t)(h.type | kReply), h.instance, h.seq, (uint32_t)(out.size() - sizeof(FrameHeader))};
+    memcpy(out.data(), &r, sizeof(r));
+    memcpy(out.data() + sizeof(r), &status, 4);
+    std::lock_guard<std::mutex> g(write_lock);
+    write_all(out.data(), (DWORD)out.size());
+}
+
+// The setup thread's requests, in the order they came.
+struct Job {
+    FrameHeader h;
+    std::vector<uint8_t> in;
+};
+std::deque<Job> jobs;
+std::mutex jobs_lock;
+std::condition_variable jobs_ready;
+bool done = false;
+
+void setup_thread() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    SetThreadDescription(GetCurrentThread(), L"othx-setup");
+    std::vector<uint8_t> out;
+    for (;;) {
+        Job j;
+        {
+            std::unique_lock<std::mutex> g(jobs_lock);
+            jobs_ready.wait(g, [] { return done || !jobs.empty(); });
+            if (jobs.empty()) return;
+            j = std::move(jobs.front());
+            jobs.pop_front();
+        }
+        out.assign(sizeof(FrameHeader) + 4, 0);
+        reply(j.h, handle(j.h, j.in, out), out);
+    }
 }
 
 }  // namespace
@@ -186,21 +249,31 @@ int main() {
     // DLL's own CRT is set up when it loads) goes to stderr.
     SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    SetThreadDescription(GetCurrentThread(), L"othx-rt");
+    std::thread setup(setup_thread);
 
     FrameHeader h;
     std::vector<uint8_t> in, out;
     while (read_all(&h, sizeof(h)) && h.magic == kMagic) {
         in.resize(h.len);
         if (h.len && !read_all(in.data(), h.len)) break;
+        if (h.type != HELLO && h.type != PROCESS_BATCH) {
+            std::lock_guard<std::mutex> g(jobs_lock);
+            jobs.push_back({h, in});
+            jobs_ready.notify_one();
+            continue;
+        }
         out.assign(sizeof(FrameHeader) + 4, 0);
-        int32_t status = handle(h, in, out);
-        if (status) out.resize(sizeof(FrameHeader) + 4);
-        FrameHeader r{kMagic, (uint16_t)(h.type | kReply), h.instance, h.seq, (uint32_t)(out.size() - sizeof(FrameHeader))};
-        memcpy(out.data(), &r, sizeof(r));
-        memcpy(out.data() + sizeof(r), &status, 4);
-        if (!write_all(out.data(), (DWORD)out.size())) break;
+        reply(h, handle(h, in, out), out);
+        // Named after HELLO's DLL load, so only this thread has the name
+        // the engine raises to real time.
+        if (h.type == HELLO) SetThreadDescription(GetCurrentThread(), L"othx-rt");
     }
+    {
+        std::lock_guard<std::mutex> g(jobs_lock);
+        done = true;
+        jobs_ready.notify_one();
+    }
+    setup.join();
     instances.clear();
     return 0;
 }

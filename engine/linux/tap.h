@@ -36,6 +36,13 @@ struct Tap {
     // Taken only while the app's node runs: a paused app sends nothing, as
     // with process loopback on Windows, so its pipe closes after 10 s.
     std::atomic<bool> running{false};
+    // Data thread: the graph position (clock.position) its next quantum
+    // follows on. Audio that starts anywhere else (the app's first, or after
+    // a pause) is put on the grid of 480-frame blocks of the graph's clock
+    // with up to 479 frames of silence first, so every app's blocks fill in
+    // the same cycle (Engine::lockstep), and an app that starts its sound on
+    // the grid gives THX the same blocks as an offline run (test L4).
+    uint64_t next = UINT64_MAX;
 };
 
 // An app pipe fed by a Tap.

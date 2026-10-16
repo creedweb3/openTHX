@@ -71,7 +71,15 @@ public:
     Ring out{(size_t)kRate * 2 / 2};  // mixed stereo for the data thread, 0.5 s
     int wake_fd = -1;                 // written by the data thread every cycle
     std::atomic<unsigned> underruns{0}, glitches{0};
-    std::atomic<uint32_t> rate{0};  // the graph's rate
+    std::atomic<uint32_t> rate{0}, quantum{0};  // the graph's rate and quantum
+    // The data thread's real-time priority (0: not real time); -1 until it ran.
+    std::atomic<int> data_priority{-1};
+    // The mix queued for the data thread before each quantum, in samples
+    // (stereo): lowest and highest since the worker last took them.
+    std::atomic<size_t> queued_min{SIZE_MAX}, queued_max{0};
+    // Real-time scheduling for the calling thread, through PipeWire's RT
+    // module (RTKit or sched_setscheduler). 0 when done.
+    int acquire_rt(int priority);
 
     // A sink or app stream node, bound for its properties, state and volume.
     struct Node {
@@ -151,7 +159,7 @@ private:
     static constexpr int kMaxTaps = 64;
     std::atomic<Tap *> slots_[kMaxTaps] = {};
     std::atomic<bool> in_process_{false};
-    std::vector<float> scratch_;
+    std::vector<float> scratch_, zeros_;
     bool primed_ = false;
     uint64_t frames_ = 0, short_at_ = 0;  // frames played; when the ring last ran short
     std::atomic<float> gain_{1.0f};

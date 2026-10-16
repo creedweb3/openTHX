@@ -1,6 +1,7 @@
 #include "thx_remote.h"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -82,29 +83,86 @@ bool ThxHost::spawn(const std::vector<std::string> &argv, const std::string &dll
     return true;
 }
 
-int ThxHost::call(uint16_t type, uint16_t instance, const void *payload, uint32_t len, std::vector<uint8_t> &reply) {
-    if (to_host_ < 0) return -1;
+void ThxHost::lost() {
+    if (to_host_ < 0) return;
+    fprintf(stderr, "openthx: THX host stopped answering\n");
+    close(to_host_);
+    to_host_ = -1;
+}
+
+bool ThxHost::send(uint16_t type, uint16_t instance, const void *payload, uint32_t len) {
+    if (to_host_ < 0) return false;
     FrameHeader h{kMagic, type, instance, ++seq_, len};
     buf_.resize(sizeof(h) + len);
     memcpy(buf_.data(), &h, sizeof(h));
     if (len) memcpy(buf_.data() + sizeof(h), payload, len);
+    if (write_all(to_host_, buf_.data(), buf_.size())) return true;
+    lost();
+    return false;
+}
+
+bool ThxHost::read_reply() {
     FrameHeader r;
     int32_t status = 0;
-    if (!write_all(to_host_, buf_.data(), buf_.size()) || !read_all(from_host_, &r, sizeof(r)) || r.magic != kMagic ||
-        r.type != (type | kReply) || r.seq != h.seq || r.len < 4 || !read_all(from_host_, &status, 4)) {
-        fprintf(stderr, "openthx: THX host stopped answering\n");
-        close(to_host_);
-        to_host_ = -1;
-        return -1;
+    if (to_host_ < 0 || !read_all(from_host_, &r, sizeof(r)) || r.magic != kMagic || r.len < 4 || !read_all(from_host_, &status, 4))
+        return false;
+    reply_.resize(r.len - 4);
+    if (!reply_.empty() && !read_all(from_host_, reply_.data(), reply_.size())) return false;
+    last_ = r;
+    last_status_ = status;
+    auto it = pending_.find(r.seq);
+    if (it == pending_.end()) return true;
+    FrameHeader req = it->second;
+    pending_.erase(it);
+    if (status) fprintf(stderr, "openthx: THX host: request %u for instance %u failed (%d)\n", req.type, req.instance, status);
+    if (req.type == START) {
+        if (!status && reply_.size() >= 4) memcpy(&started_[req.instance], reply_.data(), 4);
+        else start_failed_[req.instance] = true;
     }
-    reply.resize(r.len - 4);
-    if (!reply.empty() && !read_all(from_host_, reply.data(), reply.size())) {
-        close(to_host_);
-        to_host_ = -1;
-        return -1;
-    }
-    return status;
+    return true;
 }
+
+int ThxHost::call(uint16_t type, uint16_t instance, const void *payload, uint32_t len, std::vector<uint8_t> &reply) {
+    if (!send(type, instance, payload, len)) return -1;
+    uint32_t seq = seq_;
+    do {
+        if (!read_reply()) {
+            lost();
+            return -1;
+        }
+    } while (last_.seq != seq);  // replies to async requests come in between
+    if (last_.type != (type | kReply)) {
+        lost();
+        return -1;
+    }
+    reply.swap(reply_);
+    return last_status_;
+}
+
+bool ThxHost::request(uint16_t type, uint16_t instance, const void *payload, uint32_t len) {
+    if (!async) {
+        std::vector<uint8_t> r;
+        return call(type, instance, payload, len, r) == 0;
+    }
+    if (!send(type, instance, payload, len)) return false;
+    pending_[seq_] = FrameHeader{kMagic, type, instance, seq_, len};
+    return true;
+}
+
+void ThxHost::poll() {
+    pollfd p{from_host_, POLLIN, 0};
+    while (to_host_ >= 0 && !pending_.empty() && ::poll(&p, 1, 0) > 0)
+        if (!read_reply()) lost();
+}
+
+bool ThxHost::started(uint16_t instance, uint32_t &ms) const {
+    auto it = started_.find(instance);
+    if (it == started_.end()) return false;
+    ms = it->second;
+    return true;
+}
+
+bool ThxHost::start_failed(uint16_t instance) const { return start_failed_.count(instance) != 0; }
 
 bool ThxHost::process_batch(ThxRemote *const *thx, const float *const *in, float *const *out, int n) {
     size_t len = 4;
@@ -121,7 +179,7 @@ bool ThxHost::process_batch(ThxRemote *const *thx, const float *const *in, float
         memcpy(&p[at + 4], in[i], bytes);
         at += 4 + bytes;
     }
-    std::vector<uint8_t> &r = reply_;
+    std::vector<uint8_t> &r = batch_reply_;
     if (call(PROCESS_BATCH, 0, p.data(), (uint32_t)len, r)) return false;
     at = 4;
     for (int i = 0; i < n; i++) {
@@ -134,11 +192,11 @@ bool ThxHost::process_batch(ThxRemote *const *thx, const float *const *in, float
 }
 
 ThxRemote::~ThxRemote() {
-    if (loaded_) host_.call(DESTROY, id_, nullptr, 0, reply_);
+    if (loaded_) host_.request(DESTROY, id_, nullptr, 0);
 }
 
 bool ThxRemote::load() {
-    loaded_ = host_.call(CREATE, id_, nullptr, 0, reply_) == 0;
+    loaded_ = host_.request(CREATE, id_, nullptr, 0);
     return loaded_;
 }
 
@@ -149,30 +207,47 @@ void ThxRemote::set_settings(const Blob &stream, const Blob &device, const Blob 
         p.insert(p.end(), (uint8_t *)&n, (uint8_t *)&n + 4);
         p.insert(p.end(), b->begin(), b->end());
     }
-    host_.call(SETTINGS, id_, p.data(), (uint32_t)p.size(), reply_);
+    host_.request(SETTINGS, id_, p.data(), (uint32_t)p.size());
 }
 
 bool ThxRemote::start(int in_channels, int frames) {
     uint32_t p[2] = {(uint32_t)in_channels, (uint32_t)frames};
-    if (host_.call(START, id_, p, sizeof(p), reply_) || reply_.size() < 4) return false;
-    memcpy(&start_ms, reply_.data(), 4);
     channels_ = in_channels;
     frames_ = frames;
+    if (host_.async) return host_.request(START, id_, p, sizeof(p));
+    if (host_.call(START, id_, p, sizeof(p), reply_) || reply_.size() < 4) return false;
+    memcpy(&start_ms, reply_.data(), 4);
+    ready_ = true;
     return true;
 }
 
 void ThxRemote::process(const float *in, float *out) {
+    size_t n = (size_t)frames_ * channels_;
+    if (!ready_ && !failed_) {
+        host_.poll();
+        ready_ = host_.started(id_, start_ms);
+        failed_ = host_.start_failed(id_);
+        if (ready_ || failed_)
+            fprintf(stderr, "openthx: THX instance %u %s after %u ms, %zu blocks waited\n", id_, ready_ ? "started" : "did not start",
+                    start_ms, waiting_.size() / n);
+    }
+    if (!ready_ || !waiting_.empty()) waiting_.insert(waiting_.end(), in, in + n);
+    if (!ready_) {
+        if (failed_) waiting_.clear();
+        memset(out, 0, (size_t)frames_ * 2 * sizeof(float));
+        return;
+    }
+    const float *block = waiting_.empty() ? in : waiting_.data();
     ThxRemote *self = this;
-    if (!host_.process_batch(&self, &in, &out, 1)) memset(out, 0, (size_t)frames_ * 2 * sizeof(float));
+    if (!host_.process_batch(&self, &block, &out, 1)) memset(out, 0, (size_t)frames_ * 2 * sizeof(float));
+    if (!waiting_.empty()) waiting_.erase(waiting_.begin(), waiting_.begin() + n);
 }
 
-void ThxRemote::stop() {
-    host_.call(STOP, id_, nullptr, 0, reply_);
-}
+void ThxRemote::stop() { host_.request(STOP, id_, nullptr, 0); }
 
 void ThxRemote::set_enabled(bool on) {
     uint8_t p = on ? 1 : 0;
-    host_.call(ENABLE, id_, &p, 1, reply_);
+    host_.request(ENABLE, id_, &p, 1);
 }
 
 }  // namespace openthx

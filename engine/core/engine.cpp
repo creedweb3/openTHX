@@ -450,7 +450,7 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
         bool waiting = false;
         for (auto &p : pipes) {
             most = std::max(most, p->fifo.size());
-            if (p->fifo.size() < need && now_ms() - p->last_data < 60) waiting = true;
+            if (!lockstep && p->fifo.size() < need && now_ms() - p->last_data < 60) waiting = true;
         }
         if (most < need || (waiting && most < need * 3)) break;
         produced = true;

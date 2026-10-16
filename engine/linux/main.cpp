@@ -9,23 +9,36 @@
 //
 // --out: the headphones' node.name or part of their description (default:
 // profiles/output.txt, else the default output). The host runs as
-// `wine <thxhost>` with the environment's WINEPREFIX; the DLL path is the
-// Windows path inside that prefix. --razer: a folder written on Windows by
-// `openthx-engine --export-razer` (default <profiles>/razer).
+// `wine <thxhost>` with the environment's WINEPREFIX (WINEDEBUG=-all unless
+// set); the DLL path is the Windows path inside that prefix. --razer: a
+// folder written on Windows by `openthx-engine --export-razer` (default
+// <profiles>/razer).
+//
+// Real time (docs/LINUX_PORT.md 2.3): the worker and the THX host's
+// processing thread get SCHED_FIFO one step below PipeWire's data thread.
+// OPENTHX_STATS=<seconds> logs the worker's time per wake-up and the mix
+// queued for the data thread (the engine's latency) that often.
 //
 // Control: the same JSON lines on 127.0.0.1:<port> as on Windows
 // (core/control.cpp). "quit" on stdin, SIGINT or SIGTERM stop the engine.
 
+#include <dirent.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "../core/control.h"
 #include "../core/util.h"
@@ -35,6 +48,32 @@
 using namespace openthx;
 
 static std::atomic<bool> quit{false};
+
+static double now_us() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
+}
+
+// The host's processing thread (named othx-rt) to SCHED_FIFO. Wine threads
+// are not real time upstream. Needs CAP_SYS_NICE or an RLIMIT_RTPRIO (the
+// realtime group on Arch); RTKit is not asked. 0 or an errno.
+static int raise_host_thread(pid_t pid, int priority) {
+    std::string dir = "/proc/" + std::to_string(pid) + "/task";
+    DIR *d = opendir(dir.c_str());
+    if (!d) return ESRCH;
+    int result = ESRCH;
+    while (dirent *e = readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        std::vector<std::string> comm = read_lines(dir + "/" + e->d_name + "/comm");
+        if (comm.empty() || comm[0] != "othx-rt") continue;
+        sched_param sp{};
+        sp.sched_priority = priority;
+        result = sched_setscheduler(atoi(e->d_name), SCHED_FIFO | SCHED_RESET_ON_FORK, &sp) ? errno : 0;
+    }
+    closedir(d);
+    return result;
+}
 
 int main(int argc, char **argv) {
     std::string profiles_dir = "profiles", profile = kRazerDevice, out_name, razer_dir;
@@ -68,12 +107,16 @@ int main(int argc, char **argv) {
         auto saved = read_lines(join(profiles_dir, "output.txt"));
         if (!saved.empty()) out_name = saved.front();
     }
+    const char *stats_env = getenv("OPENTHX_STATS");
+    double stats_every = stats_env ? atof(stats_env) * 1000 : 0;
 
+    setenv("WINEDEBUG", "-all", 0);  // Wine's debug channels cost time in the audio path
     ThxHost host;
     if (!host.spawn({"wine", thxhost}, dll, verbose)) {
         fprintf(stderr, "openthx: THX host did not start (%s)\n", thxhost.c_str());
         return 1;
     }
+    host.async = true;  // the worker never waits for an instance to load or start
     fprintf(stderr, "openthx: THX host up, DLL sha256 %02x%02x%02x%02x..., MXCSR %04x\n", host.dll_sha256[0], host.dll_sha256[1],
             host.dll_sha256[2], host.dll_sha256[3], host.mxcsr);
 
@@ -83,6 +126,7 @@ int main(int argc, char **argv) {
     State &st = eng.st;
     eng.verbose = verbose;
     eng.channels = kChannels;
+    eng.lockstep = true;  // PwAudio puts every tap on the mix's block grid
     if (!eng.init(profile, profile_given)) return 1;
     if (!audio.start(out_name)) return 1;
     audio.update_state(st);
@@ -104,11 +148,27 @@ int main(int argc, char **argv) {
     uint64_t last_app_check = 0;
     uint32_t warned_rate = 0;
     unsigned logged_underruns = 0, logged_glitches = 0;
+    bool rt_done = false;
+    std::vector<double> busy;  // OPENTHX_STATS: the worker's time per wake-up, us
+    double stats_at = now_us() / 1000;
     while (!quit) {
         pollfd p{audio.wake_fd, POLLIN, 0};
-        if (poll(&p, 1, 50) > 0) {
+        bool woken = poll(&p, 1, 50) > 0;
+        if (woken) {
             uint64_t n;
             if (read(audio.wake_fd, &n, sizeof(n)) < 0) {
+            }
+        }
+        double t0 = now_us();
+        if (!rt_done && audio.data_priority.load() >= 0) {
+            rt_done = true;
+            int data = audio.data_priority.load(), prio = std::max(1, data - 1);
+            if (data == 0) {
+                fprintf(stderr, "openthx: PipeWire's data thread is not real time; neither is the engine\n");
+            } else {
+                int w = audio.acquire_rt(prio), h = raise_host_thread(host.pid(), prio);
+                fprintf(stderr, "openthx: real time: PipeWire data thread %d, worker %d (%s), THX host thread %d (%s)\n", data, prio,
+                        w ? strerror(-w) : "ok", prio, h ? strerror(h) : "ok");
             }
         }
         if (now_ms() - last_app_check > 50) {
@@ -144,6 +204,20 @@ int main(int argc, char **argv) {
             for (float &x : v) x *= g;
             if (!audio.out.push(v.data(), v.size())) audio.glitches++;
         });
+        if (stats_every <= 0) continue;
+        if (woken) busy.push_back(now_us() - t0);
+        if (now_us() / 1000 - stats_at < stats_every) continue;
+        stats_at = now_us() / 1000;
+        std::sort(busy.begin(), busy.end());
+        auto q = [&](double f) { return busy.empty() ? 0.0 : busy[std::min(busy.size() - 1, (size_t)(f * busy.size()))] / 1000; };
+        size_t lo = audio.queued_min.exchange(SIZE_MAX), hi = audio.queued_max.exchange(0);
+        double ms = 1000.0 / 2 / kRate;  // per stereo sample
+        fprintf(stderr,
+                "openthx: stats: quantum %u, %zu wake-ups, worker p50 %.2f p99 %.2f p99.9 %.2f max %.2f ms, mix queued %.1f-%.1f ms, "
+                "%u underruns, %u glitches\n",
+                audio.quantum.load(), busy.size(), q(0.5), q(0.99), q(0.999), q(1.0), lo == SIZE_MAX ? 0.0 : lo * ms, hi * ms,
+                audio.underruns.load(), audio.glitches.load());
+        busy.clear();
     }
     quit = true;
     eng.pipes.clear();

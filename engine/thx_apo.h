@@ -40,6 +40,9 @@ public:
     void set_enabled(bool on);
 
     bool verbose = false;
+    // How often start() checks whether THX has read its settings (up to 3 s
+    // in all). The Linux host uses 1 ms: an app waits that much less for THX.
+    int poll_ms = 10;
 
 private:
     void apply_update();

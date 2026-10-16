@@ -3,7 +3,7 @@
 // the app properties openTHX identifies apps by.
 //
 //   test_pw play <in.f32> <channels> [--rate 48000] [--pos FL,FR,...] [--binary Game71.exe]
-//                [--name Game71] [--volume v] [--target node.name]
+//                [--name Game71] [--volume v] [--target node.name] [--align 480]
 //   test_pw record <out.f32> <seconds> --target <sink node.name>   (the sink's monitor, stereo)
 //
 // play: default positions MONO / FL,FR / 5.1 FL,FR,FC,LFE,SL,SR / 7.1
@@ -11,10 +11,16 @@
 // exits. --volume sets the stream's channelVolumes once it streams, as a
 // volume slider moved while playing (S5).
 // Test streams are not remembered by WirePlumber (state.restore-props=false).
-// --target links to that sink instead of the default.
+// --target links to that sink instead of the default. --align: 1 s of
+// silence, then more until the graph's position (the driver's
+// clock.position, as openTHX's filter sees it) is at a multiple of it, then
+// the file, so the file starts on openTHX's block grid (test L4). Both print
+// the graph position of their first file frame or recorded frame, for the
+// latency (L4).
 
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
+#include <spa/node/io.h>
 #include <spa/param/props.h>
 #include <spa/utils/result.h>
 
@@ -36,6 +42,11 @@ struct App {
     float volume = -1;
     bool volume_set = false;
     FILE *out = nullptr;
+    uint64_t align = 0;
+    spa_io_position *position = nullptr;  // the driver's clock
+    bool started = false;
+    size_t lead_in = 0;       // frames of silence played before the file
+    uint64_t start_tick = 0;  // graph tick of the first file frame (play) or recorded frame
 };
 
 uint32_t position(const std::string &s) {
@@ -55,22 +66,35 @@ void on_process(void *data) {
     spa_data &d = b->buffer->datas[0];
     if (!d.data) return;
     size_t stride = sizeof(float) * a.channels;
+    // The graph position of this cycle, as the engine's filter sees it.
+    uint64_t tick = a.position ? a.position->clock.position : 0;
     if (a.play) {
         size_t frames = d.maxsize / stride;
         if (b->requested) frames = std::min<size_t>(frames, b->requested);
         float *dst = (float *)d.data;
+        // With --align: 1 s of silence first, so the stream runs on the
+        // headphones' clock (its first cycles can run on the dummy driver).
+        size_t skip = 0;  // frames of silence before the file in this buffer
+        if (!a.started) {
+            skip = a.align ? (size_t)((a.align - tick % a.align) % a.align) : 0;
+            a.started = (!a.align || a.lead_in >= 48000) && skip < frames;
+            if (a.started) a.start_tick = tick + skip;
+            else skip = frames;
+            a.lead_in += frames;
+        }
         for (size_t f = 0; f < frames; f++)
             for (int c = 0; c < a.channels; c++) {
-                size_t i = (a.pos + f) * a.channels + c;
-                dst[f * a.channels + c] = i < a.data.size() ? a.data[i] : 0.0f;
+                size_t i = (a.pos + f - skip) * a.channels + c;
+                dst[f * a.channels + c] = f >= skip && i < a.data.size() ? a.data[i] : 0.0f;
             }
-        a.pos += frames;
+        a.pos += frames - skip;
         if (a.pos * a.channels >= a.data.size()) a.tail += frames;
         d.chunk->offset = 0;
         d.chunk->stride = (int32_t)stride;
         d.chunk->size = (uint32_t)(frames * stride);
     } else {
         size_t frames = d.chunk->size / stride;
+        a.start_tick = tick - a.pos;  // as of the latest buffer, once on the headphones' clock
         fwrite((uint8_t *)d.data + d.chunk->offset, stride, frames, a.out);
         a.pos += frames;
     }
@@ -110,6 +134,7 @@ int main(int argc, char **argv) {
         else if (k == "--name") name = v;
         else if (k == "--volume") a.volume = (float)atof(v.c_str());
         else if (k == "--target") target = v;
+        else if (k == "--align") a.align = (uint64_t)atoll(v.c_str());
     }
     if (!a.play) a.channels = 2;
     if (pos.empty())
@@ -141,6 +166,9 @@ int main(int argc, char **argv) {
         e.version = PW_VERSION_STREAM_EVENTS;
         e.state_changed = on_state;
         e.process = on_process;
+        e.io_changed = [](void *data, uint32_t id, void *area, uint32_t) {
+            if (id == SPA_IO_Position) ((App *)data)->position = (spa_io_position *)area;
+        };
         return e;
     }();
     a.stream = pw_stream_new_simple(pw_main_loop_get_loop(a.loop), name.c_str(), props, &events, &a);
@@ -164,6 +192,6 @@ int main(int argc, char **argv) {
     pw_stream_destroy(a.stream);
     pw_main_loop_destroy(a.loop);
     if (a.out) fclose(a.out);
-    fprintf(stderr, "test_pw: %zu frames\n", a.pos);
+    fprintf(stderr, "test_pw: %zu frames, first at tick %llu\n", a.pos, (unsigned long long)a.start_tick);
     return 0;
 }

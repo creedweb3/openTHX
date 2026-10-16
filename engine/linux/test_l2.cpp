@@ -67,6 +67,7 @@ int main(int argc, char **argv) {
     NoRazer razer;
     Engine eng(audio, razer, profiles);
     eng.channels = kChannels;
+    eng.lockstep = true;  // as linux/main.cpp
     if (!eng.init(kRazerDevice, false)) return 1;
     {
         std::lock_guard<std::mutex> g(eng.st.lock);
