@@ -37,15 +37,18 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "app_pipes.h"
+#include "razer_presets.h"
 #include "thx_mfx_resampler.h"
 
 namespace {
@@ -290,6 +293,7 @@ struct State {
     // Set by the control server, applied by the audio loop.
     std::string pending_profile;
     bool pending_blobs = false, pending_import = false;
+    std::vector<std::pair<std::string, std::string>> mode_changes;  // app, its mode before set_app_mode
     int pending_test = -2;   // speaker test asked for: channel, -1 all speakers, -3 stop
     int test_channel = -1;   // speaker playing a test sound now, -1 none
     openthx::Blob next_stream, next_device, next_comm;
@@ -353,8 +357,10 @@ std::string effective_mode(const State &st, const std::string &app) {
     // Razer applies VALORANT's choice to its Riot client stream as well.
     if (app == "RiotClientServices.exe" && st.app_modes.count("VALORANT-Win64-Shipping.exe"))
         return effective_mode(st, "VALORANT-Win64-Shipping.exe");
+    // An app Razer has never seen is in Stereo (its settings are a copy of
+    // the device settings), in Razer's app as in its service.
     auto it = st.app_modes.find(app);
-    std::string mode = it == st.app_modes.end() ? "spatial" : it->second;
+    std::string mode = it == st.app_modes.end() ? "stereo" : it->second;
     auto g = st.games.find(app);
     if ((mode == "IMM" || mode == "COM") &&
         (g == st.games.end() || (mode == "IMM" ? g->second.imm : g->second.com).empty()))
@@ -364,6 +370,7 @@ std::string effective_mode(const State &st, const std::string &app) {
 
 std::string mode_title(const State &st, const std::string &app, const std::string &mode) {
     if (mode == "stereo") return "Stereo";
+    if (mode == "crisp") return "THX Crisp (no room)";
     if (mode == "spatial") return "THX Spatial Audio";
     auto g = st.games.find(app);
     std::string game = g == st.games.end() ? app : g->second.name;
@@ -483,7 +490,10 @@ openthx::Blob read_razer_blob(const std::wstring &sub, const std::wstring &value
     openthx::Blob b(size);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), value.c_str(), RRF_RT_REG_BINARY, nullptr, b.data(), &size) != ERROR_SUCCESS)
         return {};
-    b.resize(valid_prefix(b));
+    // The service saves each value with twice its length: the message, then
+    // as many bytes of its heap memory (RE_SERVICE.md). Keep the message.
+    size_t half = b.size() / 2;
+    b.resize(b.size() % 2 == 0 && valid_prefix(openthx::Blob(b.begin(), b.begin() + half)) == half ? half : valid_prefix(b));
     return b;
 }
 
@@ -562,58 +572,24 @@ std::vector<float> test_sound(int channel, int channels, uint32_t &seed) {
     return out;
 }
 
-void put_varint(std::string &out, uint64_t v) {
-    while (v >= 0x80) {
-        out += (char)((v & 0x7F) | 0x80);
-        v >>= 7;
-    }
-    out += (char)v;
-}
-
-std::string varint_field(int tag, uint64_t v) {
-    std::string out;
-    put_varint(out, (uint64_t)tag << 3);
-    put_varint(out, v);
-    return out;
-}
-
-std::string bytes_field(int tag, const std::string &body) {
-    std::string out;
-    put_varint(out, ((uint64_t)tag << 3) | 2);
-    put_varint(out, body.size());
-    return out + body;
-}
-
-// The body of a length-delimited field as top_fields returns it (key, length, body).
-std::string field_body(const std::string &raw) {
-    size_t i = 0;
-    for (int k = 0; k < 2 && i < raw.size(); k++)
-        while (i < raw.size() && (raw[i++] & 0x80)) {}
-    return raw.substr(std::min(i, raw.size()));
-}
-
-// `msg` with the given top-level fields replaced (by already encoded fields).
-openthx::Blob with_fields(const openthx::Blob &msg, const std::map<int, std::string> &replace) {
-    std::string out;
-    for (auto &[tag, raw] : top_fields(msg))
-        if (!replace.count(tag)) out += raw;
-    for (auto &[tag, raw] : replace) out += raw;
-    return openthx::Blob(out.begin(), out.end());
-}
-
-// Razer's SPATIAL OFF (research/FEATURES.md 2.1): THX keeps running with the
-// virtualizer off (preset 0), EQ off, and bass, treble, normalization and
-// vocal clarity off. Stereo then passes through unchanged (after THX's
-// latency); surround is downmixed by THX's renderer.
+// Razer's SPATIAL OFF (research/RE_RAZER_APP.md 2.3, 4.4): the device's
+// global EQ, bass boost and normalization switches go off (treble, vocal
+// clarity and the levels are left alone), comm voice clarity goes off, and
+// every app gets PRESET 0 of its own settings.
 openthx::Blob spatial_off_device(const openthx::Blob &device) {
-    std::string global = field_body(top_fields(device)[8]);
-    openthx::Blob g(global.begin(), global.end());
-    g = with_fields(g, {{1, varint_field(1, 0)}, {4, varint_field(4, 0)}, {6, varint_field(6, 0)},
-                        {8, varint_field(8, 0)}, {10, varint_field(10, 0)}});
-    return with_fields(device, {{1, varint_field(1, 0)}, {7, varint_field(7, 0)}, {8, bytes_field(8, std::string(g.begin(), g.end()))}});
+    openthx::pb::Msg d = openthx::pb::Msg::parse(device);
+    if (d.find(8)) {
+        openthx::pb::Msg &g = d.sub(8);
+        for (int k : {1, 4, 8}) g.set_varint(k, 0);
+    }
+    return d.blob();
 }
 
-openthx::Blob spatial_off_comm(const openthx::Blob &comm) { return with_fields(comm, {{2, varint_field(2, 0)}}); }
+openthx::Blob spatial_off_comm(const openthx::Blob &comm) {
+    openthx::pb::Msg c = openthx::pb::Msg::parse(comm);
+    c.set_varint(2, 0);
+    return c.blob();
+}
 
 bool write_file(const std::string &path, const openthx::Blob &b) {
     FILE *f = fopen(path.c_str(), "wb");
@@ -621,6 +597,36 @@ bool write_file(const std::string &path, const openthx::Blob &b) {
     fwrite(b.data(), 1, b.size(), f);
     fclose(f);
     return true;
+}
+
+// RZTHXHelper.exe watches the audio sessions on the THX device and reports
+// them to Razer's service, which pairs each THX stream with its app and serves
+// the app's settings. It crashes now and then (access violation at +0x44ef,
+// releasing a session listener twice). Without it real THX never finds the
+// stream's app and applies only the device settings: no virtual speakers.
+// Started again here when it is not running; apps already playing keep their
+// old sessions until they restart playback.
+void keep_razer_helper_running() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W e = {};
+    e.dwSize = sizeof(e);
+    bool running = false;
+    for (BOOL ok = Process32FirstW(snap, &e); ok && !running; ok = Process32NextW(snap, &e))
+        running = _wcsicmp(e.szExeFile, L"RZTHXHelper.exe") == 0;
+    CloseHandle(snap);
+    if (running) return;
+    wchar_t path[MAX_PATH];
+    GetSystemDirectoryW(path, MAX_PATH);
+    wcscat_s(path, L"\\RZTHXHelper.exe");
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return;
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(path, nullptr, nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        fprintf(stderr, "openthx: RZTHXHelper.exe was not running (real THX had no virtual speakers); started it\n");
+    }
 }
 
 // Copy Razer THX's settings into openTHX's own files, so openTHX no longer
@@ -660,6 +666,7 @@ bool import_razer(State &st) {
         auto g = st.games.find(app);
         if (top_fields(b)[1] != std::string("\x08\x01", 2)) {
             mode = "stereo";
+            write_file(dir + "\\apps\\" + app + ".stereo.pb", b);
         } else if (sound_key(b) == spatial_key || g == st.games.end()) {
             mode = "spatial";
         } else {
@@ -891,7 +898,7 @@ std::string status_json(State &st) {
     for (auto &row : rows) {
         const std::string &a = row.exe;
         auto g = st.games.find(a);
-        std::string modes = "\"stereo\",\"spatial\"";
+        std::string modes = "\"stereo\",\"spatial\",\"crisp\"";
         if (g != st.games.end() && !g->second.imm.empty()) modes += ",\"IMM\"";
         if (g != st.games.end() && !g->second.com.empty()) modes += ",\"COM\"";
         apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"title\":\"" +
@@ -992,6 +999,7 @@ void control_server(State &st, int port, std::atomic<bool> &quit) {
                         st.pending_blobs = !st.next_stream.empty();
                     } else if (cmd == "set_app_mode") {
                         std::string app = json_get(msg, "app");
+                        st.mode_changes.push_back({app, effective_mode(st, app)});
                         st.app_modes[app] = json_get(msg, "mode");
                         add_known_app(st, app);
                         save_app_modes(st);
@@ -1083,23 +1091,66 @@ int main(int argc, char **argv) {
     for (auto &[a, m] : st.app_modes) add_known_app(st, a);
     auto profile_path = [&](const std::string &name) { return profiles_dir + "\\" + name + ".pb"; };
     // The stream settings for an app in a mode, and the file they are kept in
-    // (empty for stereo, which uses the device settings).
-    auto mode_settings = [&](const std::string &app, const std::string &mode, const openthx::Blob &device,
-                             std::string &path) {
-        path.clear();
-        if (mode == "stereo") return device;
-        if (mode == "spatial") path = profile_path("spatial");
-        else {
-            path = profiles_dir + "\\apps\\" + app + "." + mode + ".pb";
-            if (read_file(path).empty()) {
-                const auto &g = st.games[app];
-                path = profile_path(mode == "IMM" ? g.imm : g.com);
-            }
-        }
-        return read_file(path);
+    // (empty for an app in Stereo that has only ever been in Stereo: it uses
+    // the device settings). Missing files are built as Razer's app builds them
+    // (razer_presets.h): THX Spatial Audio from the device settings, a game
+    // mode from the app's THX Spatial Audio settings.
+    auto app_path = [&](const std::string &app, const std::string &mode) {
+        return profiles_dir + "\\apps\\" + app + "." + mode + ".pb";
     };
+    std::function<openthx::Blob(const std::string &, const std::string &, const openthx::Blob &, std::string &)> mode_settings =
+        [&](const std::string &app, const std::string &mode, const openthx::Blob &device, std::string &path) {
+            path.clear();
+            // openTHX's own mode: the device settings as the app's settings,
+            // which is what real THX plays when its service has not matched
+            // the stream to its app (EQ, bass, normalization; no virtual
+            // speakers or room).
+            if (mode == "crisp") return device;
+            if (mode == "stereo") {
+                path = app_path(app, "stereo");
+                openthx::Blob b = app.empty() ? openthx::Blob() : read_file(path);
+                if (b.empty()) path.clear();
+                return b.empty() ? device : b;
+            }
+            if (mode == "spatial") {
+                path = profile_path("spatial");
+                openthx::Blob b = read_file(path);
+                if (b.empty() && !device.empty()) write_file(path, b = openthx::razer_gaming(device));
+                return b;
+            }
+            path = app_path(app, mode);
+            openthx::Blob b = read_file(path);
+            if (b.empty()) {
+                const auto &g = st.games[app];
+                openthx::Blob preset = read_file(profile_path(mode == "IMM" ? g.imm : g.com)), previous;
+                std::string ignored;
+                previous = mode_settings(app, "spatial", device, ignored);
+                if (!preset.empty() && !previous.empty()) {
+                    CreateDirectoryA((profiles_dir + "\\apps").c_str(), nullptr);
+                    write_file(path, b = openthx::razer_custom(previous, preset));
+                }
+            }
+            return b;
+        };
     std::string stream_path;  // where edits to the stream settings are saved
     openthx::Blob device = read_file(profile_path("device")), comm = read_file(profile_path("comm")), stream;
+    // Razer rebuilds an app's settings from its previous ones when its mode
+    // changes: Stereo is PRESET 0 of them, a game mode the game's preset
+    // applied to them.
+    auto mode_changed = [&](const std::string &app, const std::string &old_mode, const std::string &new_mode) {
+        if (old_mode == new_mode) return;
+        std::string ignored;
+        openthx::Blob previous = mode_settings(app, old_mode, device, ignored);
+        if (previous.empty()) return;
+        CreateDirectoryA((profiles_dir + "\\apps").c_str(), nullptr);
+        if (new_mode == "stereo") {
+            write_file(app_path(app, "stereo"), openthx::razer_preset0(previous));
+        } else if (new_mode == "IMM" || new_mode == "COM") {
+            const auto &g = st.games[app];
+            openthx::Blob preset = read_file(profile_path(new_mode == "IMM" ? g.imm : g.com));
+            if (!preset.empty()) write_file(app_path(app, new_mode), openthx::razer_custom(previous, preset));
+        }
+    };
     if (!profile_given) {
         stream = mode_settings("", "spatial", device, stream_path);
         profile = mode_title(st, "", "spatial");
@@ -1242,7 +1293,9 @@ int main(int argc, char **argv) {
         d = device;
         c = comm;
         if (spatial_off) {
-            d = s = spatial_off_device(device);
+            std::string ignored;
+            s = openthx::razer_preset0(mode_settings(exe, effective_mode(st, exe), device, ignored));
+            d = spatial_off_device(device);
             c = spatial_off_comm(comm);
             key = "off";
         } else if (override_profile == kRazerDevice || override_profile == kRazerLive) {
@@ -1292,17 +1345,14 @@ int main(int argc, char **argv) {
         p->thx.verbose = verbose;
         if (!p->thx.load(dll.c_str())) return false;
         p->thx.set_settings(s, d, c);
-        if (!p->thx.start(channels, kBlock)) {
-            fprintf(stderr, "openthx: THX failed to start for %s\n", a.exe.c_str());
-            return false;
-        }
         p->last_data = GetTickCount64();
-        fprintf(stderr, "openthx: %s (pid %lu) playing (THX ready in %llu ms)\n", a.exe.c_str(), (unsigned long)a.pid,
+        fprintf(stderr, "openthx: %s (pid %lu) playing (THX loaded in %llu ms)\n", a.exe.c_str(), (unsigned long)a.pid,
                 (unsigned long long)(GetTickCount64() - t0));
         pipes.push_back(std::move(p));
         return true;
     };
     std::map<DWORD, ULONGLONG> failed_pids;  // do not retry a failing app every 50 ms
+    std::set<DWORD> surround_pids;           // apps that sent surround: THX gets every channel
     // Speaker test: a pipe without capture, fed in real time with test sounds
     // and processed like an app in THX Spatial Audio mode (Razer plays its
     // test clips through a spatial stream too).
@@ -1335,7 +1385,7 @@ int main(int argc, char **argv) {
     HeadphoneMeter meter;
     if (!meter.open(out_dev)) fprintf(stderr, "openthx: headphone level meter unavailable\n");
     ren.client->Start();
-    ULONGLONG last_default_check = 0, last_app_check = 0, last_razer_check = 0;
+    ULONGLONG last_default_check = 0, last_app_check = 0, last_razer_check = 0, last_helper_check = 0;
     // Fade in after a switch to openTHX, so audio arriving before the app's
     // volume is known is not heard. Real THX has no fade; within a mode the
     // output is left untouched.
@@ -1386,8 +1436,18 @@ int main(int argc, char **argv) {
             // Follow the apps on the cable: a pipe per app playing, closed when
             // its session goes away or it has been silent for 10 s.
             auto list = openthx::list_sessions(sessions);
+            // Process loopback records an app on every device, not only the
+            // cable. When Windows' output is not the cable (real THX or another
+            // device), the app is already heard there: capture nothing, or the
+            // headphones get the app twice.
+            bool on_cable;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                on_cable = st.mode == "openthx" || st.mode == "bypass";
+            }
             std::map<DWORD, DWORD> parents;
             for (auto &a : list) {
+                if (!on_cable) break;
                 auto it = std::find_if(pipes.begin(), pipes.end(), [&](auto &p) { return p->pid == a.pid; });
                 if (it != pipes.end()) {
                     (*it)->volume = a.volume;
@@ -1416,12 +1476,15 @@ int main(int argc, char **argv) {
                                            }
                                            bool listed = std::any_of(list.begin(), list.end(), [&](auto &a) { return a.pid == p->pid; });
                                            bool idle = GetTickCount64() - p->last_data > 10000;
-                                           if (!listed || idle || p->failed)
+                                           bool stop = !listed || idle || p->failed || !on_cable;
+                                           if (stop)
                                                fprintf(stderr, "openthx: %s (pid %lu) stopped\n", p->exe.c_str(), (unsigned long)p->pid);
-                                           return !listed || idle || p->failed;
+                                           return stop;
                                        }),
                         pipes.end());
             bool dirty;
+            std::vector<std::pair<std::string, std::string>> changes;  // app, old mode, new mode
+            std::vector<std::string> new_modes;
             {
                 std::lock_guard<std::mutex> g(st.lock);
                 st.active_apps.clear();
@@ -1429,7 +1492,10 @@ int main(int argc, char **argv) {
                     if (p.get() != test_pipe) st.active_apps.push_back(p->exe);
                 dirty = st.auto_dirty;
                 st.auto_dirty = false;
+                changes.swap(st.mode_changes);
+                for (auto &[app, old_mode] : changes) new_modes.push_back(effective_mode(st, app));
             }
+            for (size_t i = 0; i < changes.size(); i++) mode_changed(changes[i].first, changes[i].second, new_modes[i]);
             if (dirty) {
                 override_profile.clear();  // an app's mode was set: back to per-app modes
                 for (auto &p : pipes) apply_settings(*p);
@@ -1449,6 +1515,10 @@ int main(int argc, char **argv) {
                 st.hp_volume_db = mute ? -120 : db;
             }
             last_default_check = GetTickCount64();
+        }
+        if (st.thx_available && GetTickCount64() - last_helper_check > 2000) {
+            last_helper_check = GetTickCount64();
+            keep_razer_helper_running();
         }
         if (w == WAIT_OBJECT_0) {
             if (!feed(ren)) {
@@ -1614,7 +1684,33 @@ int main(int argc, char **argv) {
                 float app = p->volume;
                 if (p->capture_gain > 1e-6f)
                     for (float &v : block_in) v /= p->capture_gain;
-                for (float v : block_in) block_peak = std::max(block_peak, fabsf(v));
+                float pipe_peak = 0, surround_peak = 0;
+                for (size_t i = 0; i < block_in.size(); i++) {
+                    pipe_peak = std::max(pipe_peak, fabsf(block_in[i]));
+                    if ((int)(i % channels) >= 2) surround_peak = std::max(surround_peak, fabsf(block_in[i]));
+                }
+                block_peak = std::max(block_peak, pipe_peak);
+                if (p.get() != test_pipe && p->thx_channels == 0) {
+                    if (pipe_peak == 0) continue;  // nothing heard yet: THX starts on the app's first sound
+                    p->thx_channels = surround_peak > 0 || surround_pids.count(p->pid) ? channels : 2;
+                    if (!p->thx.start(p->thx_channels, kBlock)) {
+                        fprintf(stderr, "openthx: THX failed to start for %s\n", p->exe.c_str());
+                        p->failed = true;
+                        continue;
+                    }
+                    fprintf(stderr, "openthx: %s: THX started with %d input channels\n", p->exe.c_str(), p->thx_channels);
+                }
+                if (p->thx_channels == 2 && channels != 2) {
+                    if (surround_peak > 0) {  // surround after all: restart this app's pipe with every channel
+                        surround_pids.insert(p->pid);
+                        p->failed = true;
+                        continue;
+                    }
+                    for (int f = 0; f < kBlock; f++) {
+                        block_in[f * 2] = block_in[f * channels];
+                        block_in[f * 2 + 1] = block_in[f * channels + 1];
+                    }
+                }
                 p->thx.process(block_in.data(), block_out.data());
                 if (dump_dir) {  // debugging: each app's THX input and output, block by block
                     if (!p->dump_in) {
@@ -1622,7 +1718,7 @@ int main(int argc, char **argv) {
                         p->dump_in = fopen((base + ".in.f32").c_str(), "wb");
                         p->dump_out = fopen((base + ".out.f32").c_str(), "wb");
                     }
-                    fwrite(block_in.data(), sizeof(float), block_in.size(), p->dump_in);
+                    fwrite(block_in.data(), sizeof(float), (size_t)kBlock * (p->thx_channels ? p->thx_channels : channels), p->dump_in);
                     fwrite(block_out.data(), sizeof(float), block_out.size(), p->dump_out);
                     fflush(p->dump_in);
                     fflush(p->dump_out);

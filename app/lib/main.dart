@@ -1359,6 +1359,7 @@ class AppsPage extends StatelessWidget {
   static const modeLabels = {
     'stereo': 'Stereo',
     'spatial': 'THX Spatial Audio',
+    'crisp': 'THX Crisp (no room)',
     'IMM': 'THX Environmental Mode',
     'COM': 'THX Competitive Mode',
   };
@@ -1376,7 +1377,7 @@ class AppsPage extends StatelessWidget {
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Palette.ink),
           dropdownColor: Palette.white,
           items: [
-            for (final m in a.modes.where((m) => m == 'stereo' || m == 'spatial'))
+            for (final m in a.modes.where((m) => m == 'stereo' || m == 'spatial' || m == 'crisp'))
               DropdownMenuItem(value: m, child: Text(modeLabels[m]!)),
             if (game)
               const DropdownMenuItem(

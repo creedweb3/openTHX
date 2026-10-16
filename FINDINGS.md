@@ -172,6 +172,65 @@ compares loopback recordings of the headphones; offline renders with
   the right ear, so no virtual speakers are applied. The per-app ("found
   stream process") round did not happen; THX applied EQ, effects and
   normalization from the device settings to plain stereo.
+- Cause (found later the same day): `RZTHXHelper.exe` had crashed. It watches
+  the THX device's audio sessions (`OnSessionCreated`) and reports them to
+  `RZTHXService.exe`, which pairs a new THX stream with the first unpaired
+  session and serves that app's blob. With the helper gone the APO waits
+  forever and keeps the device blob. The helper crashed three times on
+  2026-10-15 (access violation at +0x44ef, in its thread that releases
+  session listener objects). With the helper restarted, a left-only sweep
+  reaches the right ear at -3.9 dB (virtual speakers) against -24 dB before.
+  The engine now restarts the helper when it is missing.
+- Second cause, for the REAL THX button: the service clears its session
+  list whenever Windows' default output changes ("default device change
+  detected...clearing audio sessions"). An app already playing that moves
+  onto THX Spatial with that switch keeps a session the service never hears
+  of again (the helper reports only newly created sessions, also after a
+  restart of the helper), so real THX gives it the device settings only.
+  Measured with TIDAL (restarted, helper running): real THX nulls to
+  -67.5 dB against openTHX's "Razer THX device live" profile. An app that
+  starts playing after THX Spatial is already the default is virtualized.
+- Spatial A/B done that way (tools/ab_live.py, fresh Spotify.exe process,
+  2026-10-15 late): real THX and openTHX agree within 0.1 dB in every
+  third-octave band, both ears, for noise and both sweeps; L/R correlation
+  0.842 / 0.841; null -18.8 dB (THX's random reverb). The softer, roomier
+  sound of spatial mode is THX's own.
+- Full RE of service, helper, APO hosting and Razer's app: research/RE_SERVICE.md,
+  RE_HELPER.md, RE_APO_HOST.md, RE_RAZER_APP.md. The engine now starts THX on an
+  app's first audible block with 2 input channels when the cable's channels 3-8
+  are silent (Windows gives real THX the app's own format; THX builds one
+  virtual source per input channel), and restarts the pipe with 8 channels if
+  surround appears. tools/ab_real.py as Spotify.exe in spatial mode: gain
+  -0.0006 dB, windowed null -38.2 dB, the same as real THX against itself.
+  Starting the processing rand() state at 1 (RE_APO_HOST.md fix 2,
+  OPENTHX_RAND_DRAWS2=0) is wrong: null -5 dB, gain -3.3 dB.
+- Per-app blobs are now built with Razer's own algorithm (engine/razer_presets.h,
+  RE_RAZER_APP.md 2.4). engine/test_presets.exe checks it against the registry:
+  PRESET 3 on device.pb gives Spotify/TIDAL/brave/vlc byte for byte, the game
+  preset on the previous blob gives RDR2 (from spatial) and RainbowSix (from
+  the device copy) byte for byte. Game modes without an imported blob are built
+  that way (before: the raw preset file, with 2-3 reflections and fixed speaker
+  orientations); Stereo is PRESET 0 of the app's previous blob (keeps
+  normalization and reverb, as Razer does); SPATIAL OFF is PRESET 0 per app
+  with only the global EQ/bass/normalization switches and comm voice clarity
+  off; a new app starts in Stereo (device copy), as with Razer. Deliberate
+  deviation: Razer's rebuilds overwrite the global speaker calibration with
+  the preset layout; openTHX keeps the user's calibration.
+  ab_real.py after the change: Stereo bit-identical (-400 dB), spatial -38 dB.
+- New per-app mode "crisp" (THX Crisp, no room): the device settings as the
+  app's settings, which is what real THX plays for a stream its service has
+  not matched to an app. The user prefers it to spatial; TIDAL uses it.
+  ab_real.py (Game71.exe, unknown to Razer): bit-identical in every window.
+- TIDAL's own volume slider sets its Windows session volume (0.13 here).
+  Windows applies it after THX in both paths, so loud passages reach full
+  scale inside THX and clip, then are scaled to 13 %: identical peaks of
+  exactly 0.1300 in real THX and openTHX.
+- Reporting an already-playing app to the service through IRzThxSrvAudSes
+  (StateChanged 2, Created, StateChanged 1) returns S_OK but did not make real
+  THX virtualize TIDAL (still -68.6 dB against device-only); the pairing likely
+  went to another unmapped APO. Not solved; restart the app after switching.
+- `ab_song.py`'s routing check now ignores loopback on the THX Spatial
+  endpoint, which reads silent while THX plays to the headphones.
 - The engine's "Razer THX device live" profile (default) follows the
   registry device blob and uses it as stream settings. Against real THX it
   matches within 0.1 dB in every third-octave band, both ears, with equal

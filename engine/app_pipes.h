@@ -265,6 +265,10 @@ struct AppPipe {
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     std::vector<float> fifo;  // captured frames, interleaved
     ThxApo thx;
+    // Channels THX was started with, 0 until the first audible block. Windows
+    // gives THX the app's own format (2 channels for a stereo app), and THX
+    // builds one virtual source, with its own reverb, per input channel.
+    int thx_channels = 0;
     std::string stream_path;  // file holding this app's stream settings ("" for stereo)
     float volume = 1, gain = 1;  // app volume now, and as applied to the previous block
     float capture_gain = 1;      // gain Windows applied before capture, undone before THX

@@ -77,7 +77,9 @@ def main():
             # old output after Windows' default changes.
             on_cable, on_thx = audio_on("CABLE Input ("), audio_on("THX Spatial")
             print(f"{name}: recorded (audio on cable {on_cable:.3f}, on THX Spatial {on_thx:.3f})")
-            if (on_thx if name == "real" else on_cable) < 1e-4 or (on_cable if name == "real" else on_thx) > 1e-4:
+            # Loopback on the THX Spatial endpoint can read silent while THX
+            # plays to the headphones, so for real THX only the cable is checked.
+            if (on_cable > 1e-4) if name == "real" else (on_cable < 1e-4 or on_thx > 1e-4):
                 raise SystemExit(f"{app} did not follow the switch to {device}; result would be invalid")
     finally:
         media_key(VK_MEDIA_PLAY_PAUSE)
