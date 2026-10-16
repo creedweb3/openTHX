@@ -81,6 +81,7 @@ private:
     uint32_t write_ = 0, avail_ = 0;
 };
 
+#ifdef _WIN32  // the Linux engine gets the table from the Wine host (core/thx_ipc.h MFX_TABLE)
 #include <windows.h>
 
 // Has the installed DLL build its own coefficient table, so the output is
@@ -99,3 +100,4 @@ static bool thx_mfx_table_from_dll(HMODULE mod, int rate, float *out /*8192*/) {
     ((void (*)(void *))destroy)(obj);
     return true;
 }
+#endif

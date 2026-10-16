@@ -124,6 +124,8 @@ openTHX sink to the headphones).
   plays a separate 44.1 kHz `pw_stream` (`resample.disable=true`) through THX's
   MFX resampler with THX's behaviour (no rate adjustment; whole blocks dropped
   or underrun when the clocks part; research/MFX_RESAMPLER.md section 3).
+  As built (M5): a second `pw_filter` with `node.force-rate`, see the M5
+  result.
 
 `default.clock.rate = 48000`; engine node `node.latency = 480/48000`.
 
@@ -700,3 +702,82 @@ Open, to check on a real Arch machine:
 - RT for the Wine thread without root (realtime group or RTKit), worker
   margins and xruns with a real driver, at the hardware's quantum; latency
   with a real device (ALSA period adds 1-2 quanta); pipewire-pulse apps.
+
+## Result of milestone M5 (2026-10-16): Mode B done, L5 8/8 in WSL2
+
+Mode B as THX's MFX does it on Windows: THX and the 480-frame block grid
+stay on the 48 kHz side, and only the mix is resampled, toward the
+headphones.
+
+- `engine/linux/pw_backend.*`: the engine reads the headphones' rate from
+  their `Format` param (else their `audio.rate` property; `--out-rate` sets
+  it by hand). Not 48000: Mode B. The engine's filter then has no output
+  ports and stays in openTHX's graph, which the null sink drives at 48 kHz
+  (taps and grid unchanged from M4). A second filter, `openthx-output`
+  ("openTHX output", 2 DSP output ports, `node.latency = 441/44100`,
+  `node.rate = 1/44100`, `node.force-rate = 44100`), is linked only to the
+  headphones, so it runs in their graph at their rate. **Finding:** with the
+  default `default.clock.allowed-rates = [ 48000 ]` a 44.1 kHz sink's graph
+  runs at 48 kHz and the sink's adapter resamples (PipeWire's resampler, not
+  THX's); `node.force-rate` on a node in that graph makes it run at
+  44.1 kHz (checked with pw-top: quantum 512 at 44100). `node.rate` alone
+  does not. The output filter's data thread plays the mix ring with the
+  same priming, trim and underrun rules as Mode A, in 441-frame blocks.
+  The two graphs' clocks are not matched: as with THX's MFX, the mix runs
+  short (silence, re-prime) or is trimmed when they part; nothing adjusts
+  the rate.
+- `engine/linux/main.cpp`: one `ThxMfxResampler` per ear, fresh at engine
+  start, 480 frames in and `(int)(rate / 100.0 + 0.5)` out per mixed block,
+  exactly as `engine/windows/main.cpp`; openTHX's sink volume after the
+  resampler (on Windows the device volume applies after THX's MFX). Logs
+  `output at 44100 Hz through THX's resampler (DLL table)`, and the
+  headphones' graph rate if it is not theirs.
+- The coefficient table comes from the DLL in the Wine host: new IPC
+  request `MFX_TABLE` (`core/thx_ipc.h`, `wine/thxhost.cpp`, via
+  `thx_mfx_table_from_dll`), `ThxHost::mfx_table`. Without it (another DLL
+  build) the formula table is used (1 ulp off in places).
+  `thx_mfx_resampler.h`'s Windows-only helper is now under `#ifdef _WIN32`.
+- Tests: `tools/linux_m5/make_l5_refs.cpp` (Windows; build line in the
+  file): THX's own MFX functions in the DLL (init, push, pull at the RVAs of
+  research/MFX_RESAMPLER.md) on the 12 L4 renders as the engine mixes them
+  (`0 + x * 1`), after 0..300 silent blocks, SHA-256 of each output to
+  `captures/reference/l5/refs.txt`; it also runs `thx_mfx_resampler.h` with
+  the DLL's table on every block and stops at any difference (none in
+  12 x 301 runs). `engine/linux/test_mfx` (resample, or match a recording:
+  finds the lead of silent blocks and compares frame for frame).
+  `tools/linux_m5/run_l5.sh`: the 8 L4 cases, a fresh engine each (a fresh
+  resampler), stand-in headphones `test-hp44` (a 44.1 kHz null sink).
+
+The lead: the engine feeds the resampler from its first mixed block, which
+is the app's pipe opening (test_pw's 1 s+ lead-in) plus THX's start wait.
+The resampler's read position depends on how many blocks it has had, so the
+output for the signal depends on the lead (94-101 blocks here); the match
+tries every lead and the Windows hash must exist for that lead.
+
+Results in Arch WSL2 (as M4):
+
+| Test | Result |
+|---|---|
+| L5a: test_mfx with the Wine host's table vs the DLL's own MFX on Windows (SHA-256, leads 0, 42, 107, 299) | 4/4 equal |
+| L5: live Mode B, 6 signals in THX Spatial Audio, 2 in crisp | 8/8 in two of three full runs: the 44.1 kHz recording holds the resampled Windows render frame for frame (whole render, 396,828-595,350 frames), and its hash is THX MFX's on Windows for that lead; 0 underruns. Third run 7/8: loud_noise crisp had 1 engine underrun (WSL2 timing) and no lead matched; alone it passed 3/3. It is the case M4 saw drop audio in WSL2 too |
+| Headphones' graph | 44100 Hz in every run (no rate warning); data thread 83, worker 82, host 82 |
+| L1 (M1 set) | 78/78 |
+| L2, L3, L4 (Mode A regression) | L2 72/72; L3 28/28 and 27/27; L4 8/8 in the first full run, 7/8 in the second (loud_noise crisp, the intermittent M4 case; alone 3/3) |
+| Windows | `engine/build.cmd` builds and `test_presets.exe` passes with the committed `engine/windows/main.cpp` (no Windows source changed) |
+
+Not done / open:
+- Real devices (headphones away), to check on Arch: a Bluetooth A2DP sink
+  at 44.1 kHz (SBC/AAC) gets Mode B (its `Format` rate, read at engine
+  start, while it may be suspended: if it reads 0 or 48000, `--out-rate
+  44100`); a USB or analog device at 48 kHz stays Mode A; the BT graph at
+  44.1 kHz with `node.force-rate` (pw-top); latency and xruns of the two
+  graphs (Bluetooth adds its own buffering); drift between the null sink's
+  timer and the BT clock over an hour (how often the mix trims or runs
+  short; THX's MFX drops a block about every 2 h on Windows from its 16.16
+  step alone); a codec switch while running (the rate is read once; the
+  engine needs a restart); L7 listening against the Windows BT recordings
+  (FINDINGS.md: the Px7 S3 over Bluetooth runs at 44.1 kHz).
+- The trim when the clocks part drops the oldest queued audio down to two
+  blocks (as the Windows engine does), not whole incoming blocks as THX's
+  MFX does; neither is content, only matters for a timing-exact capture.
+- L6 (endurance) still not run.

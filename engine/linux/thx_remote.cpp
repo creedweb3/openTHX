@@ -139,6 +139,15 @@ int ThxHost::call(uint16_t type, uint16_t instance, const void *payload, uint32_
     return last_status_;
 }
 
+bool ThxHost::mfx_table(int rate, std::vector<float> &table) {
+    uint32_t r = (uint32_t)rate;
+    std::vector<uint8_t> reply;
+    if (call(MFX_TABLE, 0, &r, 4, reply) || reply.size() != 8192 * sizeof(float)) return false;
+    table.resize(8192);
+    memcpy(table.data(), reply.data(), reply.size());
+    return true;
+}
+
 bool ThxHost::request(uint16_t type, uint16_t instance, const void *payload, uint32_t len) {
     if (!async) {
         std::vector<uint8_t> r;

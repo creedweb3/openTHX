@@ -1,5 +1,10 @@
-// The PipeWire backend (docs/LINUX_PORT.md sections 1.3-1.6), Mode A: one
-// graph at 48 kHz driven by the headphones.
+// The PipeWire backend (docs/LINUX_PORT.md sections 1.3-1.6). Mode A: one
+// graph at 48 kHz driven by the headphones. Mode B (headphones at another
+// rate, 44.1 kHz Bluetooth): openTHX's sink drives a 48 kHz graph with the
+// apps and the engine's filter; a second filter, "openthx-output", plays
+// the mix to the headphones in their own graph at their rate. The worker
+// resamples with THX's MFX resampler; the clocks are not matched (whole
+// quanta short or trimmed when they part, as with THX's MFX).
 //
 // - A null sink "openTHX" (8 ch, 7.1) is the default output. It discards
 //   what it gets; apps linked to it are what openTHX processes.
@@ -51,7 +56,9 @@ public:
     // Connect, pick the headphones (`out`: node.name or part of its
     // description; empty: the default output, else the first real one),
     // create openTHX's sink and filter and make the sink the default.
-    bool start(const std::string &out);
+    // `rate`: the headphones' rate (0: from their format); other than
+    // 48000 is Mode B.
+    bool start(const std::string &out, int rate = 0);
     // Give the default back to the headphones and disconnect.
     void stop();
 
@@ -68,7 +75,10 @@ public:
     void update_state(State &st);  // mode, devices, volume, counters
     float gain() const { return gain_.load(); }  // openTHX's sink volume, applied to the mix
 
-    Ring out{(size_t)kRate * 2 / 2};  // mixed stereo for the data thread, 0.5 s
+    Ring out{(size_t)kRate * 2 / 2};  // mixed stereo for the data thread, 0.5 s, at out_rate
+    int out_rate = kRate;             // the headphones' rate: kRate in Mode A
+    int out_block = kBlock;           // frames per 10 ms block at out_rate, as THX's MFX computes it
+    std::atomic<uint32_t> out_graph_rate{0};  // Mode B: the headphones' graph rate as seen
     int wake_fd = -1;                 // written by the data thread every cycle
     std::atomic<unsigned> underruns{0}, glitches{0};
     std::atomic<uint32_t> rate{0}, quantum{0};  // the graph's rate and quantum
@@ -91,6 +101,7 @@ public:
         spa_hook listener{};
         bool running = false;
         bool has_props = false, mute = false;
+        uint32_t rate = 0;           // from its Format (0: none yet)
         std::vector<float> volumes;  // channelVolumes: what the user set
         bool held = false;           // softVolumes held at 1 for openTHX
         uint64_t off_sink = 0;       // when it stopped playing into openTHX (0: it plays there)
@@ -107,6 +118,7 @@ public:
     void on_node_props(Node &n, const spa_pod *param);
     void on_default(const char *key, const char *value);
     void on_process(spa_io_position *pos);
+    void on_output_process(spa_io_position *pos);  // Mode B
     void on_core_done(uint32_t id, int seq);
 
 private:
@@ -130,6 +142,7 @@ private:
     void set_default_sink(const std::string &name);
     std::string app_exe(const Node &n) const;
     uint32_t find_port(uint32_t node, bool output, const std::string &channel) const;
+    void play(uint32_t n);  // data thread: a quantum of the mix to the output ports
 
     ThxHost &host_;
     std::string profiles_dir_;
@@ -139,10 +152,11 @@ private:
     pw_core *core_ = nullptr;
     pw_registry *registry_ = nullptr;
     pw_filter *filter_ = nullptr;
+    pw_filter *out_filter_ = nullptr;  // Mode B: the output ports, in the headphones' graph
     pw_proxy *sink_proxy_ = nullptr;
     pw_metadata *metadata_ = nullptr;
     pw_proxy *metadata_proxy_ = nullptr;
-    spa_hook core_hook_{}, registry_hook_{}, filter_hook_{}, metadata_hook_{};
+    spa_hook core_hook_{}, registry_hook_{}, filter_hook_{}, out_filter_hook_{}, metadata_hook_{};
     int sync_seq_ = 0;
     bool synced_ = false;
 
@@ -152,7 +166,7 @@ private:
     std::map<std::pair<uint32_t, uint32_t>, MyLink> my_links_;
     std::vector<std::shared_ptr<Tap>> taps_;  // the worker's list (loop lock)
     void *out_port_[2] = {};
-    uint32_t sink_node_ = 0, filter_node_ = 0, hp_node_ = 0;
+    uint32_t sink_node_ = 0, filter_node_ = 0, out_node_ = 0, hp_node_ = 0;
     std::string hp_name_, default_sink_;
 
     // Data thread side: taps published to the process callback.
@@ -160,6 +174,7 @@ private:
     std::atomic<Tap *> slots_[kMaxTaps] = {};
     std::atomic<bool> in_process_{false};
     std::vector<float> scratch_, zeros_;
+    std::vector<float> play_;  // play(): Mode B runs it on the headphones' data thread
     bool primed_ = false;
     uint64_t frames_ = 0, short_at_ = 0;  // frames played; when the ring last ran short
     std::atomic<float> gain_{1.0f};

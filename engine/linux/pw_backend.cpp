@@ -3,6 +3,7 @@
 #include <pipewire/extensions/metadata.h>
 #include <pipewire/filter.h>
 #include <pipewire/pipewire.h>
+#include <spa/param/audio/format-utils.h>
 #include <spa/param/props.h>
 #include <spa/support/thread.h>
 #include <spa/pod/builder.h>
@@ -67,6 +68,11 @@ void node_info(void *data, const pw_node_info *info) {
 void node_param(void *data, int, uint32_t id, uint32_t, uint32_t, const spa_pod *param) {
     auto *n = (PwAudio::Node *)data;
     if (id == SPA_PARAM_Props && param) n->self->on_node_props(*n, param);
+    spa_audio_info_raw info{};
+    uint32_t type = 0, subtype = 0;
+    if (id == SPA_PARAM_Format && param && spa_format_parse(param, &type, &subtype) >= 0 && subtype == SPA_MEDIA_SUBTYPE_raw &&
+        spa_format_audio_raw_parse(param, &info) >= 0)
+        n->rate = info.rate;
 }
 
 const pw_node_events kNodeEvents = [] {
@@ -107,6 +113,12 @@ const pw_filter_events kFilterEvents = [] {
     return e;
 }();
 
+const pw_filter_events kOutputEvents = [] {
+    pw_filter_events e = kFilterEvents;
+    e.process = [](void *data, spa_io_position *pos) { ((PwAudio *)data)->on_output_process(pos); };
+    return e;
+}();
+
 const pw_metadata_events kMetadataEvents = [] {
     pw_metadata_events e{};
     e.version = PW_VERSION_METADATA_EVENTS;
@@ -123,12 +135,13 @@ const pw_metadata_events kMetadataEvents = [] {
 
 PwAudio::~PwAudio() { stop(); }
 
-bool PwAudio::start(const std::string &out) {
+bool PwAudio::start(const std::string &out, int rate) {
     for (const std::string &line : read_lines(join(profiles_dir_, "linux_aliases.txt"))) {
         size_t eq = line.find('=');
         if (eq != std::string::npos && line[0] != '#') aliases_[line.substr(0, eq)] = line.substr(eq + 1);
     }
     scratch_.resize((size_t)kMaxQuantum * kChannels);
+    play_.resize((size_t)kMaxQuantum * 2);
     zeros_.assign((size_t)kBlock * kChannels, 0.0f);
     wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 
@@ -162,6 +175,17 @@ bool PwAudio::start(const std::string &out) {
         return false;
     }
     hp_name_ = nodes_[hp_node_]->name;
+    // Mode B (docs/LINUX_PORT.md 1.5) when the headphones run at another
+    // rate, as THX's MFX resamples when the device mix format is not 48 kHz.
+    Node &hp = *nodes_[hp_node_];
+    if (!rate) {  // its Format (none while it is suspended), else its audio.rate
+        uint32_t ids[] = {SPA_PARAM_Props, SPA_PARAM_Format};
+        pw_node_subscribe_params((pw_node *)hp.proxy, ids, 2);
+        sync();
+        rate = hp.rate ? (int)hp.rate : atoi(hp.props["audio.rate"].c_str());
+    }
+    out_rate = rate > 0 ? rate : kRate;
+    out_block = (int)((float)out_rate / 100.0 + 0.5);
 
     // openTHX's input: a null sink, gone with the engine (WirePlumber then
     // moves the apps to the headphones). Low driver priority: the
@@ -180,12 +204,27 @@ bool PwAudio::start(const std::string &out) {
                                               PW_KEY_NODE_DESCRIPTION, "openTHX engine", PW_KEY_NODE_LATENCY, "480/48000",
                                               PW_KEY_NODE_AUTOCONNECT, "false", nullptr));
     pw_filter_add_listener(filter_, &filter_hook_, &kFilterEvents, this);
+    // Mode B: the output ports on their own filter, linked only to the
+    // headphones, so it runs in their graph; force-rate makes that graph
+    // run at their rate (default.clock.allowed-rates is [ 48000 ]).
+    pw_filter *outf = filter_;
+    if (out_rate != kRate) {
+        std::string r = std::to_string(out_rate), latency = std::to_string(out_block) + "/" + r, one = "1/" + r;
+        out_filter_ = pw_filter_new(core_, "openthx-output",
+                                    pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Filter", PW_KEY_MEDIA_ROLE,
+                                                      "DSP", PW_KEY_NODE_DESCRIPTION, "openTHX output", PW_KEY_NODE_LATENCY,
+                                                      latency.c_str(), PW_KEY_NODE_RATE, one.c_str(), PW_KEY_NODE_FORCE_RATE,
+                                                      r.c_str(), PW_KEY_NODE_AUTOCONNECT, "false", nullptr));
+        pw_filter_add_listener(out_filter_, &out_filter_hook_, &kOutputEvents, this);
+        outf = out_filter_;
+    }
     for (int c = 0; c < 2; c++)
-        out_port_[c] = pw_filter_add_port(filter_, PW_DIRECTION_OUTPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(int),
+        out_port_[c] = pw_filter_add_port(outf, PW_DIRECTION_OUTPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(int),
                                           pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio", PW_KEY_PORT_NAME,
                                                             c ? "out_FR" : "out_FL", PW_KEY_AUDIO_CHANNEL, kPos[c], nullptr),
                                           nullptr, 0);
-    if (pw_filter_connect(filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0) {
+    if (pw_filter_connect(filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0 ||
+        (out_filter_ && pw_filter_connect(out_filter_, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0)) {
         pw_thread_loop_unlock(loop_);
         fprintf(stderr, "openthx: cannot start the PipeWire filter\n");
         return false;
@@ -218,6 +257,7 @@ void PwAudio::stop() {
             spa_hook_remove(&metadata_hook_);
             pw_proxy_destroy(metadata_proxy_);
         }
+        if (out_filter_) pw_filter_destroy(out_filter_);
         if (filter_) pw_filter_destroy(filter_);
         if (sink_proxy_) pw_proxy_destroy(sink_proxy_);
         pw_core_disconnect(core_);
@@ -410,6 +450,11 @@ void PwAudio::reconcile() {
         uint32_t id = pw_filter_get_node_id(filter_);
         if (id != SPA_ID_INVALID) filter_node_ = id;
     }
+    if (out_filter_ && !out_node_) {
+        uint32_t id = pw_filter_get_node_id(out_filter_);
+        if (id != SPA_ID_INVALID) out_node_ = id;
+    }
+    uint32_t out_node = out_filter_ ? out_node_ : filter_node_;
     if (!hp_node_) {  // the headphones came back
         for (auto &[id, n] : nodes_)
             if (n->media_class == "Audio/Sink" && n->name == hp_name_) hp_node_ = id;
@@ -427,9 +472,9 @@ void PwAudio::reconcile() {
         }
     }
     if (!filter_node_) return;
-    if (hp_node_)
+    if (hp_node_ && out_node)
         for (int c = 0; c < 2; c++) {
-            uint32_t o = find_port(filter_node_, true, kPos[c]), i = find_port(hp_node_, false, kPos[c]);
+            uint32_t o = find_port(out_node, true, kPos[c]), i = find_port(hp_node_, false, kPos[c]);
             if (o && i) make_link(o, i);
         }
     // Only apps still playing into openTHX: a stream going away drops its
@@ -641,40 +686,49 @@ void PwAudio::on_process(spa_io_position *pos) {
             if (!t->ring.push(scratch_.data(), (size_t)n * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);  // audio lost
         }
         in_process_.store(false);
-
-        float *l = (float *)pw_filter_get_dsp_buffer(out_port_[0], n), *r = (float *)pw_filter_get_dsp_buffer(out_port_[1], n);
-        size_t want = (size_t)n * 2, have = out.size();
-        if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
-        if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
-        // One block primed (docs 1.6), so a late reply from Wine is not an underrun.
-        if (!primed_ && have >= want + kBlock * 2) {
-            primed_ = true;
-            // Audio back within 200 ms of running short: the worker was late
-            // (not an app that stopped).
-            if (short_at_ && frames_ - short_at_ < (uint64_t)kRate / 5) underruns.fetch_add(1, std::memory_order_relaxed);
-            short_at_ = 0;
-        }
-        if (primed_ && have > want + (size_t)kBlock * 2 * 10) {  // > 100 ms queued, as on Windows
-            out.pop(nullptr, have - want - (size_t)kBlock * 2 * 2);
-            glitches.fetch_add(1, std::memory_order_relaxed);
-        }
-        // Short of a quantum (an app stopped, or the worker is late): play
-        // what there is, then silence, and prime again.
-        size_t got = primed_ ? out.pop(scratch_.data(), want) : 0;
-        std::fill(scratch_.begin() + got, scratch_.begin() + want, 0.0f);
-        for (uint32_t f = 0; f < n; f++) {
-            if (l) l[f] = scratch_[f * 2];
-            if (r) r[f] = scratch_[f * 2 + 1];
-        }
-        if (primed_ && got < want) {
-            primed_ = false;
-            short_at_ = frames_;
-        }
-        frames_ += n;
+        if (!out_filter_) play(n);
     }
     uint64_t one = 1;
     if (write(wake_fd, &one, sizeof(one)) < 0) {
     }
+}
+
+// Mode B: the headphones' graph, at their rate.
+void PwAudio::on_output_process(spa_io_position *pos) {
+    out_graph_rate.store(pos->clock.rate.denom, std::memory_order_relaxed);
+    if (pos->clock.duration <= kMaxQuantum) play(pos->clock.duration);
+}
+
+void PwAudio::play(uint32_t n) {
+    float *l = (float *)pw_filter_get_dsp_buffer(out_port_[0], n), *r = (float *)pw_filter_get_dsp_buffer(out_port_[1], n);
+    size_t want = (size_t)n * 2, have = out.size();
+    if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
+    if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
+    // One block primed (docs 1.6), so a late reply from Wine is not an underrun.
+    if (!primed_ && have >= want + (size_t)out_block * 2) {
+        primed_ = true;
+        // Audio back within 200 ms of running short: the worker was late
+        // (not an app that stopped).
+        if (short_at_ && frames_ - short_at_ < (uint64_t)out_rate / 5) underruns.fetch_add(1, std::memory_order_relaxed);
+        short_at_ = 0;
+    }
+    if (primed_ && have > want + (size_t)out_block * 2 * 10) {  // > 100 ms queued, as on Windows
+        out.pop(nullptr, have - want - (size_t)out_block * 2 * 2);
+        glitches.fetch_add(1, std::memory_order_relaxed);
+    }
+    // Short of a quantum (an app stopped, or the worker is late): play
+    // what there is, then silence, and prime again.
+    size_t got = primed_ ? out.pop(play_.data(), want) : 0;
+    std::fill(play_.begin() + got, play_.begin() + want, 0.0f);
+    for (uint32_t f = 0; f < n; f++) {
+        if (l) l[f] = play_[f * 2];
+        if (r) r[f] = play_[f * 2 + 1];
+    }
+    if (primed_ && got < want) {
+        primed_ = false;
+        short_at_ = frames_;
+    }
+    frames_ += n;
 }
 
 }  // namespace openthx

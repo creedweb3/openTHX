@@ -38,6 +38,9 @@ enum Type : uint16_t {
     // u32 n, n x (u32 instance, frames x channels f32 of that instance).
     // Reply: status, u32 n, n x (u32 instance, frames x 2 f32).
     PROCESS_BATCH = 8,
+    // u32 rate (48000). Reply: status (1: another DLL build), 8192 f32: the
+    // MFX resampler's coefficients as the DLL builds them (Mode B).
+    MFX_TABLE = 9,
 };
 
 }  // namespace openthx::ipc

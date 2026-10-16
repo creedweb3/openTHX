@@ -11,6 +11,7 @@
 
 #include "../core/thx_ipc.h"
 #include "../thx_apo.h"
+#include "../thx_mfx_resampler.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -197,6 +198,15 @@ int32_t handle(const FrameHeader &h, const std::vector<uint8_t> &in, std::vector
             x->apo.process((const float *)p, (float *)&out[at + 4]);  // ThxApo copies in and out, so alignment is free
             p += in_bytes;
         }
+        return 0;
+    }
+    case MFX_TABLE: {
+        uint32_t rate = 0;
+        if (in.size() < 4) return 1;
+        memcpy(&rate, in.data(), 4);
+        std::vector<float> table(ThxMfxResampler::kTable);
+        if (!thx_mfx_table_from_dll(LoadLibraryW(dll_path.c_str()), (int)rate, table.data())) return 1;
+        out.insert(out.end(), (uint8_t *)table.data(), (uint8_t *)(table.data() + table.size()));
         return 0;
     }
     }

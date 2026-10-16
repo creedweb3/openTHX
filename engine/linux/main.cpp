@@ -1,18 +1,20 @@
 // openthx-engine for Linux (docs/LINUX_PORT.md): apps play into the
 // "openTHX" null sink, each app stream gets its own THX instance in the Wine
 // host, and the mix plays on the headphones. Mode A: the graph runs at
-// 48 kHz, driven by the headphones.
+// 48 kHz, driven by the headphones. Mode B: headphones at another rate get
+// the mix through THX's MFX resampler, as on Windows (pw_backend.h).
 //
 //   openthx-engine [--profiles dir] [--profile name] [--out sink] [--port 47800]
 //                  [--thxhost path.exe] [--dll "C:\\Windows\\System32\\RZTHXHPAPO.dll"]
-//                  [--razer snapshot_dir] [--verbose]
+//                  [--razer snapshot_dir] [--out-rate hz] [--verbose]
 //
 // --out: the headphones' node.name or part of their description (default:
 // profiles/output.txt, else the default output). The host runs as
 // `wine <thxhost>` with the environment's WINEPREFIX (WINEDEBUG=-all unless
 // set); the DLL path is the Windows path inside that prefix. --razer: a
 // folder written on Windows by `openthx-engine --export-razer` (default
-// <profiles>/razer).
+// <profiles>/razer). --out-rate: the headphones' rate when their format
+// does not say (default: from the format; other than 48000 is Mode B).
 //
 // Real time (docs/LINUX_PORT.md 2.3): the worker and the THX host's
 // processing thread get SCHED_FIFO one step below PipeWire's data thread.
@@ -42,6 +44,7 @@
 
 #include "../core/control.h"
 #include "../core/util.h"
+#include "../thx_mfx_resampler.h"
 #include "pw_backend.h"
 #include "thx_remote.h"
 
@@ -84,7 +87,7 @@ int main(int argc, char **argv) {
         std::string dir = n > 0 ? std::string(exe, n) : std::string(".");
         thxhost = dir.substr(0, dir.rfind('/')) + "/../openthx-thxhost.exe";
     }
-    int port = 47800;
+    int port = 47800, out_rate = 0;
     bool verbose = false, profile_given = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -96,6 +99,7 @@ int main(int argc, char **argv) {
         else if (a == "--dll") dll = next();
         else if (a == "--thxhost") thxhost = next();
         else if (a == "--razer") razer_dir = next();
+        else if (a == "--out-rate") out_rate = atoi(next().c_str());
         else if (a == "--verbose") verbose = true;
         else {
             fprintf(stderr, "unknown option %s\n", a.c_str());
@@ -128,7 +132,16 @@ int main(int argc, char **argv) {
     eng.channels = kChannels;
     eng.lockstep = true;  // PwAudio puts every tap on the mix's block grid
     if (!eng.init(profile, profile_given)) return 1;
-    if (!audio.start(out_name)) return 1;
+    if (!audio.start(out_name, out_rate)) return 1;
+    // Mode B: THX's MFX resampler, one per ear, with the DLL's own table.
+    ThxMfxResampler resample[2];
+    std::vector<float> ear_in(kBlock), ear_out(audio.out_block), resampled((size_t)audio.out_block * 2);
+    if (audio.out_rate != kRate) {
+        std::vector<float> table;
+        bool exact = host.mfx_table(kRate, table);
+        for (auto &r : resample) r.init(kRate, exact ? table.data() : nullptr);
+        fprintf(stderr, "openthx: output at %d Hz through THX's resampler (%s table)\n", audio.out_rate, exact ? "DLL" : "formula");
+    }
     audio.update_state(st);
     fprintf(stderr, "openthx: apps on %s -> THX -> %s, control on 127.0.0.1:%d. Type 'quit' to stop.\n", st.input_name.c_str(),
             st.output_name.c_str(), port);
@@ -146,7 +159,7 @@ int main(int argc, char **argv) {
     // quantum, it moves the apps' audio into the engine, runs THX in blocks
     // of 480 and queues the mix for the data thread.
     uint64_t last_app_check = 0;
-    uint32_t warned_rate = 0;
+    uint32_t warned_rate = 0, warned_hp_rate = 0;
     unsigned logged_underruns = 0, logged_glitches = 0;
     bool rt_done = false;
     std::vector<double> busy;  // OPENTHX_STATS: the worker's time per wake-up, us
@@ -179,6 +192,11 @@ int main(int argc, char **argv) {
                 warned_rate = rate;
                 fprintf(stderr, "openthx: the graph runs at %u Hz; openTHX needs 48000 (default.clock.rate)\n", rate);
             }
+            uint32_t hp_rate = audio.out_graph_rate.load();
+            if (hp_rate && hp_rate != (uint32_t)audio.out_rate && hp_rate != warned_hp_rate) {
+                warned_hp_rate = hp_rate;
+                fprintf(stderr, "openthx: the headphones' graph runs at %u Hz, not %d\n", hp_rate, audio.out_rate);
+            }
             unsigned under = audio.underruns.load(), glitch = audio.glitches.load();
             if (under != logged_underruns || glitch != logged_glitches) {
                 logged_underruns = under;
@@ -192,7 +210,18 @@ int main(int argc, char **argv) {
         eng.drain();
         eng.apply_control();
         eng.speaker_test();
-        eng.mix([&](const std::vector<float> &out) {
+        eng.mix([&](const std::vector<float> &mixed) {
+            const std::vector<float> *o = &mixed;
+            if (audio.out_rate != kRate) {  // as the Windows engine and THX's MFX: 480 frames in, out_block out
+                for (int c = 0; c < 2; c++) {
+                    for (int f = 0; f < kBlock; f++) ear_in[f] = mixed[f * 2 + c];
+                    resample[c].push(ear_in.data(), kBlock);
+                    resample[c].pull(ear_out.data(), audio.out_block, kRate, audio.out_rate);
+                    for (int f = 0; f < audio.out_block; f++) resampled[f * 2 + c] = ear_out[f];
+                }
+                o = &resampled;
+            }
+            const std::vector<float> &out = *o;
             // openTHX's sink volume (the system volume) applies to the mix,
             // as the cable's volume is mirrored onto the headphones on Windows.
             float g = audio.gain();
@@ -211,7 +240,7 @@ int main(int argc, char **argv) {
         std::sort(busy.begin(), busy.end());
         auto q = [&](double f) { return busy.empty() ? 0.0 : busy[std::min(busy.size() - 1, (size_t)(f * busy.size()))] / 1000; };
         size_t lo = audio.queued_min.exchange(SIZE_MAX), hi = audio.queued_max.exchange(0);
-        double ms = 1000.0 / 2 / kRate;  // per stereo sample
+        double ms = 1000.0 / 2 / audio.out_rate;  // per stereo sample
         fprintf(stderr,
                 "openthx: stats: quantum %u, %zu wake-ups, worker p50 %.2f p99 %.2f p99.9 %.2f max %.2f ms, mix queued %.1f-%.1f ms, "
                 "%u underruns, %u glitches\n",

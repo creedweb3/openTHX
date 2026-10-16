@@ -45,6 +45,10 @@ public:
     // frames x channels of thx[i], out[i] gets frames x 2.
     bool process_batch(ThxRemote *const *thx, const float *const *in, float *const *out, int n);
 
+    // The MFX resampler's coefficients as the DLL builds them for `rate`
+    // (8192 floats). False for another DLL build or a lost host.
+    bool mfx_table(int rate, std::vector<float> &table);
+
     uint16_t new_id() { return next_id_++; }
     pid_t pid() const { return pid_; }
 
