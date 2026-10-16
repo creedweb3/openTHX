@@ -1,0 +1,157 @@
+#!/bin/bash
+# openthx-ctl: openTHX from the Hyprland rice (Waybar, rofi, mako).
+#
+#   openthx-ctl bar      one JSON line for Waybar's custom/openthx module
+#   openthx-ctl cycle    next mode for the playing app: stereo > spatial > crisp,
+#                        and environmental <> competitive for THX games
+#   openthx-ctl pick     rofi: pick an app, then its mode (SUPER+A)
+#   openthx-ctl toggle   spatial on/off (openthx <> bypass)
+#
+# Install: install -Dm755 packaging/linux/openthx-ctl ~/.local/bin/openthx-ctl
+# Needs bash, jq, rofi and notify-send (libnotify); mako shows the notifications.
+#
+# Talks to the engine's control port (127.0.0.1:47800, one JSON object per
+# line). The engine serves one client at a time, so while the openTHX window
+# is open it holds the port and these commands report "busy". Connections are
+# kept short: the engine pushes a status line every 200 ms to its client.
+set -uo pipefail
+
+port=${OPENTHX_PORT:-47800}
+waybar_signal=9  # "signal" of custom/openthx in the Waybar config
+state=${XDG_RUNTIME_DIR:-/tmp}/openthx-ctl
+mkdir -p "$state"
+
+status=''
+
+# engine [command-json]: connect, read the first status line into $status,
+# send the command if given, disconnect. Returns 2 when the engine is not
+# running, 1 when another client (the openTHX window) has the port.
+engine() {
+    { exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || return 2
+    local rc=0
+    if IFS= read -r -t 2 status <&3; then
+        [ $# -gt 0 ] && printf '%s\n' "$1" >&3
+    else
+        rc=1
+    fi
+    exec 3<&- 3>&-
+    return "$rc"
+}
+
+# jq helpers: display name and short mode label, as in the app.
+jq_defs='
+def display: (if .game != "" then .game elif .title != "" then .title else .name end)
+           | ascii_downcase | sub("\\.exe$"; "");
+def short: {"IMM": "env", "COM": "comp"}[.] // .;
+def playing: .app_name as $n | .apps as $a
+           | ([$a[] | select(.active and .name == $n)] + [$a[] | select(.active)])[0];'
+
+q() { jq -r "$jq_defs $1" <<<"$status"; }
+
+notify() {  # notify <body>; replaces the previous openthx notification
+    command -v notify-send >/dev/null || return 0
+    local args=(-a openthx -p) id
+    id=$(cat "$state/notification" 2>/dev/null)
+    [ -n "$id" ] && args+=(-r "$id")
+    id=$(notify-send "${args[@]}" -- openthx "$1" 2>/dev/null) && printf '%s' "$id" >"$state/notification"
+}
+
+refresh_bar() { pkill -RTMIN+"$waybar_signal" -x waybar 2>/dev/null || true; }
+
+problem() {  # problem <engine return code>
+    case $1 in
+        2) echo "the openthx engine is not running" ;;
+        *) echo "the openthx window is open: change modes there" ;;
+    esac
+}
+
+set_app_mode() {  # set_app_mode <app exe> <mode> <display name>
+    local rc=0
+    engine "$(jq -cn --arg a "$1" --arg m "$2" '{cmd: "set_app_mode", app: $a, mode: $m}')" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        notify "$(problem "$rc")"
+        return
+    fi
+    notify "$3 › $(jq -rn --arg m "$2" '{"IMM": "env", "COM": "comp"}[$m] // $m')"
+    refresh_bar
+}
+
+cmd_bar() {
+    local rc=0
+    engine || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        jq -cn --arg t "$(problem "$rc")" --arg c "$([ "$rc" = 2 ] && echo off || echo busy)" \
+            '{text: "󰟎 thx", tooltip: $t, class: $c}'
+        return
+    fi
+    q '(playing) as $p
+       | (if .mode == "bypass" then "off" elif $p then $p.mode | short else .mode end) as $m
+       | {text: (if .mode == "bypass" then "󰋋 thx off"
+                 elif $p then "󰋋 \($p | display) \($m)" else "󰋋 thx" end),
+          tooltip: ("openthx: " + (if .mode == "bypass" then "spatial off"
+                                   elif $p then "\($p | display) › \($m)" else "nothing playing" end)
+                    + "\nclick: next mode · right: pick · middle: spatial on/off"),
+          class: (if .mode == "bypass" then "bypass" else $m end)} | tojson'
+}
+
+cmd_cycle() {
+    local rc=0 app next
+    engine || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        notify "$(problem "$rc")"
+        return
+    fi
+    app=$(q 'playing | .name // empty')
+    if [ -z "$app" ]; then
+        notify "nothing playing"
+        return
+    fi
+    # Games switch between their two THX modes when they have both.
+    next=$(q 'playing | .mode as $m
+        | if $m == "IMM" and (.modes | index("COM")) then "COM"
+          elif $m == "COM" and (.modes | index("IMM")) then "IMM"
+          else {"stereo": "spatial", "spatial": "crisp", "crisp": "stereo"}[$m] // "spatial" end')
+    set_app_mode "$app" "$next" "$(q 'playing | display')"
+}
+
+cmd_pick() {
+    local rc=0 i j modes mode
+    engine || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rofi -e "$(problem "$rc")"
+        return
+    fi
+    i=$(q '.apps[] | "\(display)\t\(.mode | short)\(if .active then "  ♪" else "" end)"' |
+        column -t -s $'\t' | rofi -dmenu -i -p "openthx" -format i -no-custom) || return
+    modes=$(q ".apps[$i].modes[]")
+    j=$(q ".apps[$i] | .mode as \$m | .modes | index(\$m) // 0")
+    mode=$(q ".apps[$i].modes[] | short" |
+        rofi -dmenu -p "$(q ".apps[$i] | display")" -format i -no-custom -selected-row "$j") || return
+    mode=$(sed -n "$((mode + 1))p" <<<"$modes")
+    [ "$mode" = "$(q ".apps[$i].mode")" ] && return
+    set_app_mode "$(q ".apps[$i].name")" "$mode" "$(q ".apps[$i] | display")"
+}
+
+cmd_toggle() {
+    local rc=0 mode=openthx
+    engine || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        notify "$(problem "$rc")"
+        return
+    fi
+    [ "$(q '.mode')" = "bypass" ] || mode=bypass
+    engine "{\"cmd\":\"set_mode\",\"mode\":\"$mode\"}" || return
+    notify "spatial $([ "$mode" = bypass ] && echo off || echo on)"
+    refresh_bar
+}
+
+case ${1:-} in
+    bar) cmd_bar ;;
+    cycle) cmd_cycle ;;
+    pick) cmd_pick ;;
+    toggle) cmd_toggle ;;
+    *)
+        echo "usage: openthx-ctl bar|cycle|pick|toggle" >&2
+        exit 2
+        ;;
+esac

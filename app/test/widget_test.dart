@@ -6,6 +6,7 @@ import 'package:openthx/engine.dart';
 import 'package:openthx/eq_profiles.dart';
 import 'package:openthx/main.dart';
 import 'package:openthx/pb.dart';
+import 'package:openthx/rice.dart';
 import 'package:openthx/settings.dart';
 
 void main() {
@@ -43,7 +44,7 @@ void main() {
     expect(st.apps.map((a) => a.name), ['TIDALPlayer.exe', 'RDR2.exe']);
     expect(st.apps[1].mode, 'IMM');
     expect(st.apps[1].modes, ['stereo', 'spatial', 'IMM']);
-    expect(AppsPage.modeLabels[st.apps[1].mode], 'THX Environmental Mode');
+    expect(modeLabel(st.apps[1].mode), 'env');
   });
 
   test('profile file names become display names', () {
@@ -173,5 +174,14 @@ void main() {
     expect(again.effectOn(Effect.bass), isTrue);
     expect(again.effectLevel(Effect.bass), closeTo(0.4, 1e-6));
     expect(again.speakers.every((sp) => (sp.range - 0.6).abs() < 1e-6), isTrue);
+  });
+
+  test('wallust colours parse; incomplete files fall back', () {
+    final p = RicePalette.fromJson({'background': '#101010', 'foreground': '#eeeeee', 'accent': '#4aa8ff', 'warn': '#e0303a'})!;
+    expect(p.accent.toARGB32(), 0xFF4AA8FF);
+    expect(p.bg.toARGB32(), 0xFF101010);
+    expect(RicePalette.fromJson({'background': '#101010', 'foreground': '#eeeeee'}), isNull);
+    expect(RicePalette.fromJson({'background': '#101010', 'foreground': '#eeeeee', 'accent': 'blue'}), isNull);
+    expect(RicePalette.fromJson({'background': '#101010', 'foreground': '#eeeeee', 'accent': '#ffffff'})!.warn, RicePalette.ichigo.warn);
   });
 }
