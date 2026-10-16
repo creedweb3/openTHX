@@ -36,6 +36,9 @@ class RicePalette {
   /// Box borders and dashed row separators.
   Color get line => accent.withValues(alpha: 0.35);
 
+  /// Unlit segments of meters and bars.
+  Color get dim => accent.withValues(alpha: 0.14);
+
   /// Secondary text.
   Color get muted => Color.lerp(fg, bg, 0.4)!;
 

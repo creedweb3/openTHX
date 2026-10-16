@@ -59,18 +59,6 @@ class _OpenThxAppState extends State<OpenThxApp> {
               colorScheme: ColorScheme.dark(primary: p.accent, onPrimary: p.bg, surface: p.win, onSurface: p.fg, error: p.warn),
               textTheme: TextTheme(bodyMedium: TextStyle(color: p.fg, fontSize: 13)),
               textSelectionTheme: TextSelectionThemeData(cursorColor: p.accent, selectionColor: p.line),
-              sliderTheme: SliderThemeData(
-                trackHeight: 3,
-                activeTrackColor: p.accent,
-                inactiveTrackColor: p.line,
-                thumbColor: p.accent,
-                overlayColor: p.accent.withValues(alpha: 0.15),
-                trackShape: const RectangularSliderTrackShape(),
-                thumbShape: const _SquareThumb(),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                tickMarkShape: SliderTickMarkShape.noTickMark,
-                showValueIndicator: ShowValueIndicator.never,
-              ),
               scrollbarTheme: ScrollbarThemeData(thumbColor: WidgetStatePropertyAll(p.line), radius: Radius.zero),
             ),
             home: const Shell(),
@@ -78,29 +66,6 @@ class _OpenThxAppState extends State<OpenThxApp> {
         },
       ),
     );
-  }
-}
-
-/// Slider thumb as a small upright block, matching the square corners.
-class _SquareThumb extends SliderComponentShape {
-  const _SquareThumb();
-
-  @override
-  Size getPreferredSize(bool isEnabled, bool isDiscrete) => const Size(10, 18);
-
-  @override
-  void paint(PaintingContext context, Offset center,
-      {required Animation<double> activationAnimation,
-      required Animation<double> enableAnimation,
-      required bool isDiscrete,
-      required TextPainter labelPainter,
-      required RenderBox parentBox,
-      required SliderThemeData sliderTheme,
-      required TextDirection textDirection,
-      required double value,
-      required double textScaleFactor,
-      required Size sizeWithOverflow}) {
-    context.canvas.drawRect(Rect.fromCenter(center: center, width: 10, height: 18), Paint()..color = sliderTheme.thumbColor!);
   }
 }
 
@@ -239,24 +204,6 @@ class _DashedRule extends CustomPainter {
   bool shouldRepaint(_DashedRule old) => old.color != color;
 }
 
-/// Small mode tag; crisp is filled, as in the preview.
-class ModeTag extends StatelessWidget {
-  const ModeTag(this.mode, {super.key});
-
-  final String mode;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = Rice.of(context);
-    final filled = mode == 'crisp';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(color: filled ? p.accent : null, border: Border.all(color: p.accent)),
-      child: Text(mode, style: TextStyle(fontSize: 11, height: 1.6, color: filled ? p.bg : p.accent)),
-    );
-  }
-}
-
 /// Muted small text.
 class Note extends StatelessWidget {
   const Note(this.text, {super.key, this.color});
@@ -281,7 +228,7 @@ InputDecoration _fieldDecoration(RicePalette p, {String? hint}) => InputDecorati
       focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.zero, borderSide: BorderSide(color: p.accent)),
     );
 
-// ---- Settings editor state shared by the EQ and speakers tabs ----------------------
+// ---- Settings editor state shared by the EQ and calibration tabs ----------------------
 
 class SettingsEditor extends ChangeNotifier {
   SettingsEditor(this.engine) : profiles = _profileFile == null ? EqProfileStore.defaults() : EqProfileStore.load(_profileFile!) {
@@ -428,9 +375,128 @@ class LevelHistory {
   }
 }
 
+/// Clickable horizontal segments, as btop draws meters. [lit] decides each
+/// segment's fill; [pick] gets the segment index.
+class SegBar extends StatelessWidget {
+  const SegBar({super.key, required this.count, required this.lit, required this.pick, this.mark, this.semantic, this.height = 22});
+
+  final int count;
+  final bool Function(int i) lit;
+  final ValueChanged<int> pick;
+
+  /// A segment drawn in the foreground colour (the current value).
+  final int? mark;
+  final String Function(int i)? semantic;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    return LayoutBuilder(builder: (context, box) {
+      int at(double x) => (x / box.maxWidth * count).floor().clamp(0, count - 1);
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTapDown: (d) => pick(at(d.localPosition.dx)),
+          onHorizontalDragUpdate: (d) => pick(at(d.localPosition.dx)),
+          child: SizedBox(
+            height: height,
+            child: Row(children: [
+              for (var i = 0; i < count; i++)
+                Expanded(
+                  child: Semantics(
+                    label: semantic?.call(i),
+                    button: true,
+                    child: Container(
+                      margin: EdgeInsets.only(right: i == count - 1 ? 0 : (count > 40 ? 1 : 2)),
+                      color: i == mark ? p.fg : (lit(i) ? p.accent : p.dim),
+                    ),
+                  ),
+                ),
+            ]),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+/// Continuous bar for a 10..100 effect level with a tick every 10. Click or
+/// drag anywhere to set the exact value.
+class LevelBar extends StatelessWidget {
+  const LevelBar({super.key, required this.value, required this.on, required this.onChanged, required this.semantic});
+
+  final int value;
+  final bool on;
+  final ValueChanged<int> onChanged;
+  final String semantic;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    const lo = EffectValue.min, hi = EffectValue.max;
+    return LayoutBuilder(builder: (context, box) {
+      void set(double x) => onChanged((lo + x / box.maxWidth * (hi - lo)).round().clamp(lo, hi));
+      return Semantics(
+        label: semantic,
+        value: '$value',
+        slider: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTapDown: (d) => set(d.localPosition.dx),
+            onHorizontalDragUpdate: (d) => set(d.localPosition.dx),
+            child: SizedBox(
+              height: 24,
+              child: CustomPaint(painter: _LevelPainter((value - lo) / (hi - lo), on ? p.accent : p.muted, p.dim, p.bg)),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+class _LevelPainter extends CustomPainter {
+  _LevelPainter(this.fill, this.color, this.track, this.tick);
+
+  final double fill;
+  final Color color, track, tick;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = track);
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width * fill, size.height), Paint()..color = color);
+    for (var i = 1; i < 9; i++) {
+      final x = size.width * i / 9;
+      canvas.drawRect(Rect.fromLTWH(x - 1, 0, 2, size.height), Paint()..color = tick);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LevelPainter old) => old.fill != fill || old.color != color || old.track != track || old.tick != tick;
+}
+
+/// Small square button (↑ ↓ + − ‹ ›).
+class SquareButton extends StatelessWidget {
+  const SquareButton(this.label, {super.key, required this.onPressed, required this.semanticLabel});
+
+  final String label;
+  final VoidCallback? onPressed;
+  final String semanticLabel;
+
+  @override
+  Widget build(BuildContext context) =>
+      RiceButton(label: label, onPressed: onPressed, size: const Size(30, 28), semanticLabel: semanticLabel);
+}
+
+/// `label ........ control` line.
+Widget _row(BuildContext context, String label, Widget control, {bool last = false}) =>
+    DashedRow(last: last, children: [Expanded(child: Text(label)), control]);
+
 // ---- Shell ---------------------------------------------------------------------------
 
-enum Section { out, apps, eq, speakers, games }
+enum Section { audio, apps, eq, calibration, games }
 
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -444,7 +510,7 @@ class _ShellState extends State<Shell> {
   late final editor = SettingsEditor(engine);
   final levels = LevelHistory();
   EngineStatus? _lastStatus;
-  Section section = Section.out;
+  Section section = Section.audio;
 
   @override
   void initState() {
@@ -482,10 +548,10 @@ class _ShellState extends State<Shell> {
               child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 14),
                 child: switch (section) {
-                  Section.out => OutPage(engine: engine, levels: levels, onChangeProfile: () => setState(() => section = Section.games)),
+                  Section.audio => AudioPage(engine: engine, levels: levels),
                   Section.apps => AppsPage(engine: engine),
                   Section.eq => EqPage(editor: editor),
-                  Section.speakers => SpeakersPage(editor: editor),
+                  Section.calibration => CalibrationPage(editor: editor),
                   Section.games => GamesPage(engine: engine),
                 },
               ),
@@ -497,12 +563,11 @@ class _ShellState extends State<Shell> {
   }
 }
 
-String _listenLabel(String mode) => switch (mode) {
-      'openthx' => 'openthx',
-      'thx' => 'real thx',
-      'bypass' => 'bypass',
-      _ => 'not routed',
-    };
+/// Short device name for the header: "Headphones (Px7 S3)" -> "px7 s3".
+String _deviceShort(String name) {
+  final m = RegExp(r'\(([^)]+)\)\s*$').firstMatch(name);
+  return (m?.group(1) ?? name).toLowerCase();
+}
 
 class TopBar extends StatelessWidget {
   const TopBar({super.key, required this.engine, required this.selected, required this.onSelect});
@@ -512,10 +577,10 @@ class TopBar extends StatelessWidget {
   final ValueChanged<Section> onSelect;
 
   static const labels = {
-    Section.out: 'out',
+    Section.audio: 'audio',
     Section.apps: 'apps',
     Section.eq: 'eq',
-    Section.speakers: 'speakers',
+    Section.calibration: 'calibration',
     Section.games: 'games',
   };
 
@@ -523,6 +588,8 @@ class TopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = Rice.of(context);
     final st = engine.status;
+    final connected = engine.connection == EngineConnection.connected;
+    final on = st.mode != 'bypass';
     Widget box(String text, {Color? color}) => Container(
           constraints: const BoxConstraints(minHeight: 30),
           padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -532,11 +599,6 @@ class TopBar extends StatelessWidget {
               heightFactor: 1,
               child: Text(text, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: color ?? p.fg))),
         );
-    final status = switch (engine.connection) {
-      EngineConnection.failed => box('engine off', color: p.warn),
-      EngineConnection.starting => box('starting…'),
-      EngineConnection.connected => box(_listenLabel(st.mode), color: st.mode == 'other' ? p.warn : null),
-    };
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.line))),
@@ -557,10 +619,23 @@ class TopBar extends StatelessWidget {
           ]),
         ),
         const SizedBox(width: 6),
-        status,
-        if (engine.connection == EngineConnection.connected && st.output.isNotEmpty) ...[
-          const SizedBox(width: 6),
-          ConstrainedBox(constraints: const BoxConstraints(maxWidth: 220), child: box(st.output.toLowerCase())),
+        if (engine.connection == EngineConnection.failed)
+          box('engine off', color: p.warn)
+        else if (!connected)
+          box('starting…')
+        else ...[
+          // Master switch: Razer's SPATIAL ON / OFF.
+          RiceButton(
+            label: 'thx ${on ? 'on' : 'off'}',
+            selected: on,
+            semanticLabel: 'Spatial audio',
+            onPressed: () => engine.setMode(on ? 'bypass' : 'openthx'),
+          ),
+          if (st.output.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            // The engine always runs at 48 kHz.
+            ConstrainedBox(constraints: const BoxConstraints(maxWidth: 220), child: box('${_deviceShort(st.output)} · 48 khz')),
+          ],
         ],
       ]),
     );
@@ -569,10 +644,13 @@ class TopBar extends StatelessWidget {
 
 /// Two columns that stack on narrow windows.
 class Columns extends StatelessWidget {
-  const Columns({super.key, required this.left, required this.right, this.leftFlex = 1, this.rightFlex = 1});
+  const Columns({super.key, required this.left, required this.right, this.leftWidth, this.leftFlex = 1, this.rightFlex = 1});
 
   final Widget left;
   final Widget right;
+
+  /// Fixed width of the left column, instead of [leftFlex].
+  final double? leftWidth;
   final int leftFlex;
   final int rightFlex;
 
@@ -581,7 +659,7 @@ class Columns extends StatelessWidget {
     return LayoutBuilder(builder: (context, box) {
       if (box.maxWidth < 820) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [left, const SizedBox(height: 6), right]);
       return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Expanded(flex: leftFlex, child: left),
+        if (leftWidth != null) SizedBox(width: leftWidth, child: left) else Expanded(flex: leftFlex, child: left),
         const SizedBox(width: 14),
         Expanded(flex: rightFlex, child: right),
       ]);
@@ -592,33 +670,77 @@ class Columns extends StatelessWidget {
 Widget _stack(List<Widget> children) =>
     Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final c in children) Padding(padding: const EdgeInsets.only(top: 6), child: c)]);
 
-// ---- Out -----------------------------------------------------------------------------
+// ---- Audio ---------------------------------------------------------------------------
 
-class OutPage extends StatelessWidget {
-  const OutPage({super.key, required this.engine, required this.levels, required this.onChangeProfile});
+class AudioPage extends StatefulWidget {
+  const AudioPage({super.key, required this.engine, required this.levels});
 
   final EngineClient engine;
   final LevelHistory levels;
-  final VoidCallback onChangeProfile;
+
+  @override
+  State<AudioPage> createState() => _AudioPageState();
+}
+
+class _AudioPageState extends State<AudioPage> {
+  bool devicesOpen = false;
 
   @override
   Widget build(BuildContext context) {
     final p = Rice.of(context);
+    final engine = widget.engine;
     final st = engine.status;
     if (engine.connection == EngineConnection.failed) {
       return RiceBox(title: 'engine', child: Text((engine.error ?? 'unknown error').toLowerCase(), style: TextStyle(color: p.warn)));
     }
+    final on = st.mode != 'bypass';
+
+    final thx = RiceBox(
+      title: 'thx spatial audio',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _row(
+            context,
+            'spatial processing',
+            RiceButton(
+                label: on ? 'on' : 'off', selected: on, semanticLabel: 'Spatial audio', onPressed: () => engine.setMode(on ? 'bypass' : 'openthx'))),
+        _row(
+          context,
+          'output device',
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 260),
+            child: RiceButton(
+              label: '${st.output.isEmpty ? 'pick headphones' : st.output.toLowerCase()} ▾',
+              semanticLabel: 'Output device',
+              onPressed: () => setState(() => devicesOpen = !devicesOpen),
+            ),
+          ),
+          last: !devicesOpen,
+        ),
+        if (devicesOpen) _DevicePanel(engine: engine, onPicked: () => setState(() => devicesOpen = false)),
+        if (Platform.isWindows && st.cableChannels > 0 && st.cableChannels < 8) ...[
+          const SizedBox(height: 8),
+          Note('the cable is set to ${st.cableChannels} channels, so games send openthx stereo instead of 7.1.', color: p.warn),
+          const SizedBox(height: 6),
+          Align(alignment: Alignment.centerLeft, child: RiceButton(label: 'set up 7.1', onPressed: () => engine.setUpCable71())),
+        ],
+        const SizedBox(height: 8),
+        const Note('thx spatial: 8 virtual speakers · game profile: tuned per game · stereo: no processing'),
+      ]),
+    );
+
     final sounds = [
       ('openthx', 'openthx', 'apps play through openthx', true),
       // Comparing needs the real THX Spatial device, which only exists on Windows.
       if (Platform.isWindows) ('thx', 'real thx', st.thxAvailable ? 'compare with razer thx' : 'razer thx not found', st.thxAvailable),
-      ('bypass', 'bypass', "no processing, as razer's spatial off", true),
+      ('bypass', 'bypass', 'no processing at all', true),
     ];
     final listen = RiceBox(
-      title: 'listen to',
+      title: 'listen through',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         for (final (id, name, sub, enabled) in sounds)
-          Padding(padding: const EdgeInsets.only(bottom: 6), child: _ListenRow(name: name, sub: sub, selected: st.mode == id, onPressed: enabled ? () => engine.setMode(id) : null)),
+          Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: _ListenRow(name: name, sub: sub, selected: st.mode == id, onPressed: enabled ? () => engine.setMode(id) : null)),
         Note(switch (st.mode) {
           // Linux: the engine's null sink "openTHX" takes the cable's place.
           'bypass' when Platform.isLinux => "default output: openthx. spatial off, as razer's spatial off.",
@@ -629,56 +751,25 @@ class OutPage extends StatelessWidget {
           'openthx' => 'windows output: cable input. apps go through openthx.',
           _ => 'windows output is "${st.defaultOutput}", so neither openthx nor thx is processing. pick one above.',
         }, color: st.mode == 'other' ? p.warn : null),
-      ]),
-    );
-
-    final app = st.appName.isNotEmpty ? st.appName.toLowerCase() : 'apps';
-    final via = Platform.isLinux ? 'pipewire' : 'cable';
-    final path = switch (st.mode) {
-      'thx' => '$app › thx spatial › ${st.output.toLowerCase()}',
-      'bypass' => '$app › $via › ${st.output.toLowerCase()}',
-      _ => '$app › $via › ${Platform.isLinux ? 'wine:thx' : 'openthx'} › ${st.output.toLowerCase()}',
-    };
-    final output = RiceBox(
-      title: 'output',
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text(path, style: const TextStyle(fontSize: 13)),
         const SizedBox(height: 4),
-        Note('${st.underruns} underruns'),
-        const SizedBox(height: 10),
-        Container(
-          height: 34,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(border: Border.all(color: p.line)),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: st.outputs.contains(st.output) ? st.output : null,
-              hint: Text(st.output.isEmpty ? 'pick your headphones' : st.output.toLowerCase(), style: TextStyle(color: p.muted, fontSize: 13)),
-              isExpanded: true,
-              iconEnabledColor: p.accent,
-              style: TextStyle(fontSize: 13, color: p.fg, fontFamily: _fontFamily, fontFamilyFallback: _fontFallback),
-              dropdownColor: p.win,
-              borderRadius: BorderRadius.zero,
-              items: [for (final o in st.outputs) DropdownMenuItem(value: o, child: Text(o.toLowerCase(), overflow: TextOverflow.ellipsis))],
-              onChanged: (o) {
-                if (o != null && o != st.output) engine.setOutput(o);
-              },
-            ),
-          ),
-        ),
-        if (Platform.isWindows && st.cableChannels > 0 && st.cableChannels < 8) ...[
-          const SizedBox(height: 10),
-          Note('the cable is set to ${st.cableChannels} channels, so games send openthx stereo instead of 7.1.', color: p.warn),
-          const SizedBox(height: 6),
-          Align(alignment: Alignment.centerLeft, child: RiceButton(label: 'set up 7.1', onPressed: () => engine.setUpCable71())),
-        ],
-        const SizedBox(height: 12),
         Note(Platform.isWindows
             ? "switching changes windows' output device, like the sound flyout does."
             : 'switching changes the default output, like the sound settings do.'),
-        const SizedBox(height: 10),
-        Align(alignment: Alignment.centerLeft, child: StartWithWindows(engine: engine)),
-        if (Platform.isWindows) ...[const SizedBox(height: 12), RestartThxButton(engine: engine)],
+      ]),
+    );
+
+    final testing = st.testChannel >= 0;
+    final test = RiceBox(
+      title: 'test',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        RiceButton(
+          label: testing ? 'stop' : 'test thx spatial',
+          selected: true,
+          semanticLabel: 'Play a test sound on every virtual speaker',
+          onPressed: () => testing ? engine.stopTest() : engine.testSpeakers(),
+        ),
+        const SizedBox(height: 6),
+        const Note('plays the test sound on each virtual speaker in turn, as razer does.'),
       ]),
     );
 
@@ -689,12 +780,12 @@ class OutPage extends StatelessWidget {
         Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
           Text(silent ? '—' : st.atEarsDb.toStringAsFixed(1), style: TextStyle(fontSize: 40, fontWeight: FontWeight.w700, color: p.accent)),
           const SizedBox(width: 10),
-          Note('db re full scale'),
+          const Note('db'),
         ]),
-        Note('signal ${silent ? '—' : '${st.hpRmsDb.toStringAsFixed(1)} dbfs'} (3 s avg) + '
-            'headphone volume ${(st.hpVolume * 100).round()}% (${st.hpVolumeDb.toStringAsFixed(1)} db)'),
+        Note('signal ${silent ? '—' : '${st.hpRmsDb.toStringAsFixed(1)} dbfs'} (3 s avg) · '
+            '${_deviceShort(st.output)} volume ${(st.hpVolume * 100).round()}% (${st.hpVolumeDb.toStringAsFixed(1)} db)'),
         const SizedBox(height: 10),
-        SizedBox(height: 110, child: CustomPaint(painter: CavaBars(levels.db, p.accent, p.warn))),
+        SizedBox(height: 130, child: CustomPaint(painter: CavaBars(widget.levels.db, p.accent, p.warn))),
         const SizedBox(height: 10),
         LevelLine(label: 'out', value: st.hpPeak),
         if (st.mode == 'openthx' || st.mode == 'bypass') LevelLine(label: 'in', value: st.inPeak),
@@ -708,32 +799,108 @@ class OutPage extends StatelessWidget {
             : 'in: not used in this mode (audio bypasses openthx).'),
         if (Platform.isWindows) ...[
           const SizedBox(height: 4),
-          Note('switch openthx / real thx and compare this number. 1 db louder already sounds "better".'),
+          const Note('switch openthx / real thx and compare this number. 1 db louder already sounds "better".'),
         ],
       ]),
     );
 
-    final profile = ProfileName.parse(st.profile);
-    final playing = st.apps.where((a) => a.active).toList();
-    final now = RiceBox(
-      title: 'playing',
+    final app = st.appName.isNotEmpty ? st.appName.toLowerCase() : 'apps';
+    final via = Platform.isLinux ? 'pipewire' : 'cable';
+    final out = _deviceShort(st.output);
+    final path = RiceBox(
+      title: 'path',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        for (final a in playing)
-          DashedRow(children: [
-            Expanded(child: Text(_appName(a), overflow: TextOverflow.ellipsis)),
-            ModeTag(modeLabel(a.mode)),
-          ]),
-        if (playing.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('nothing playing through openthx.')),
-        DashedRow(last: true, children: [
-          Text('profile ', style: TextStyle(color: p.muted)),
-          Expanded(child: Text(profile.title.toLowerCase(), overflow: TextOverflow.ellipsis)),
-          if (profile.mode != null) ...[ModeTag(modeLabel(profile.mode == 'Competitive' ? 'COM' : 'IMM')), const SizedBox(width: 8)],
-          RiceButton(label: 'change ›', onPressed: onChangeProfile),
-        ]),
+        Text(switch (st.mode) {
+          'thx' => '$app › thx spatial › $out',
+          'bypass' => '$app › $via › $out',
+          _ => '$app › $via › ${Platform.isLinux ? 'wine:thx' : 'openthx'} › $out',
+        }),
+        const SizedBox(height: 6),
+        Note('${st.underruns} underruns · profile ${ProfileName.parse(st.profile).title.toLowerCase()}'),
       ]),
     );
 
-    return Columns(left: _stack([listen, output]), right: _stack([ears, now]));
+    final system = RiceBox(
+      title: 'system',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _row(context, Platform.isLinux ? 'start with login' : 'start with windows', StartWithWindows(engine: engine)),
+        _row(context, 'import razer thx settings', RiceButton(label: 'import', onPressed: engine.importRazer), last: !Platform.isWindows),
+        if (Platform.isWindows) ...[const SizedBox(height: 8), RestartThxButton(engine: engine)],
+      ]),
+    );
+
+    return Columns(left: _stack([thx, listen, test]), right: _stack([ears, path, system]));
+  }
+}
+
+/// rofi-style list of the output devices, framed in the accent border.
+class _DevicePanel extends StatelessWidget {
+  const _DevicePanel({required this.engine, required this.onPicked});
+
+  final EngineClient engine;
+  final VoidCallback onPicked;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    final st = engine.status;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(0, 6, 0, 4),
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(color: p.win, border: Border.all(color: p.accent, width: 2)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(padding: const EdgeInsets.fromLTRB(4, 2, 4, 6), child: Text('[ output device ]', style: TextStyle(fontSize: 11, color: p.accent))),
+        for (final o in st.outputs)
+          _PanelRow(
+            name: o.toLowerCase(),
+            sub: o == st.output ? 'in use' : 'switching restarts the engine',
+            selected: o == st.output,
+            onPressed: () {
+              onPicked();
+              if (o != st.output) engine.setOutput(o);
+            },
+          ),
+        if (st.outputs.isEmpty) const Padding(padding: EdgeInsets.all(8), child: Note('no output devices found.')),
+      ]),
+    );
+  }
+}
+
+class _PanelRow extends StatelessWidget {
+  const _PanelRow({required this.name, required this.sub, required this.selected, required this.onPressed});
+
+  final String name;
+  final String sub;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    final fg = selected ? p.bg : p.fg;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onPressed,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 40),
+            margin: const EdgeInsets.only(bottom: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            color: selected ? p.accent : Colors.transparent,
+            child: Row(children: [
+              Expanded(
+                  child: Text('${selected ? '›' : ' '} $name',
+                      overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontWeight: selected ? FontWeight.w700 : FontWeight.w400))),
+              const SizedBox(width: 12),
+              Text(sub, style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.8))),
+            ]),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -763,7 +930,7 @@ class _ListenRow extends StatelessWidget {
             decoration: BoxDecoration(color: selected ? p.accent : null, border: Border.all(color: selected ? p.accent : p.line)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('${selected ? '›' : ' '} $name', style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
-              Text('  $sub', style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.75))),
+              Text('  $sub', style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.8))),
             ]),
           ),
         ),
@@ -813,7 +980,7 @@ class LevelLine extends StatelessWidget {
         Expanded(
           child: Container(
             height: 8,
-            decoration: BoxDecoration(border: Border.all(color: p.line)),
+            color: p.dim,
             child: FractionallySizedBox(
               alignment: Alignment.centerLeft,
               widthFactor: fill,
@@ -867,6 +1034,115 @@ class _RestartThxButtonState extends State<RestartThxButton> {
   }
 }
 
+/// Start the engine at logon, so openTHX processes audio without its window
+/// (a Run entry on Windows, a systemd user unit on Linux).
+class StartWithWindows extends StatefulWidget {
+  const StartWithWindows({super.key, required this.engine});
+
+  final EngineClient engine;
+
+  @override
+  State<StartWithWindows> createState() => _StartWithWindowsState();
+}
+
+class _StartWithWindowsState extends State<StartWithWindows> {
+  bool? on;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.engine.startsWithWindows().then((v) {
+      if (mounted) setState(() => on = v);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RiceButton(
+      label: on == true ? 'on' : 'off',
+      selected: on == true,
+      semanticLabel: Platform.isLinux ? 'Start openTHX at login' : 'Start openTHX with Windows',
+      onPressed: on == null
+          ? null
+          : () async {
+              await widget.engine.setStartWithWindows(!on!);
+              final v = await widget.engine.startsWithWindows();
+              if (mounted) setState(() => on = v);
+            },
+    );
+  }
+}
+
+// ---- Apps: application mixer ---------------------------------------------------------
+
+String _appName(AppMode a) => (a.game.isNotEmpty ? a.game : (a.title.isNotEmpty ? a.title : a.name)).toLowerCase();
+
+/// Short lowercase label of an app mode (Waybar, notifications, tags).
+String modeLabel(String mode) => switch (mode) {
+      'IMM' => 'env',
+      'COM' => 'comp',
+      _ => mode.toLowerCase(),
+    };
+
+/// Razer-style app list: stereo, THX Spatial or crisp for every app, plus the
+/// THX modes a game really has (the engine lists only those).
+class AppsPage extends StatelessWidget {
+  const AppsPage({super.key, required this.engine});
+
+  final EngineClient engine;
+
+  static const _order = [('stereo', 'stereo'), ('spatial', 'spatial'), ('crisp', 'crisp'), ('IMM', 'environmental'), ('COM', 'competitive')];
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    final st = engine.status;
+    return RiceBox(
+      title: 'application mixer',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Note("each app runs its own thx instance. games in thx's list also offer their game profiles."),
+        const SizedBox(height: 6),
+        for (final (i, a) in st.apps.indexed)
+          DashedRow(last: i == st.apps.length - 1, children: [
+            Container(
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(border: Border.all(color: p.accent)),
+              child: Text(_appName(a).isEmpty ? '?' : _appName(a)[0], style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.accent)),
+            ),
+            const SizedBox(width: 12),
+            SizedBox(
+              width: 190,
+              child: Text(_appName(a),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: a.active ? p.accent : p.fg, fontWeight: a.active ? FontWeight.w700 : FontWeight.w400)),
+            ),
+            SizedBox(width: 70, child: Note(a.active ? 'playing' : 'idle')),
+            Expanded(
+              child: Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final (m, label) in _order.where((m) => a.modes.contains(m.$1)))
+                  RiceButton(
+                    label: label,
+                    selected: a.mode == m,
+                    semanticLabel: '${_appName(a)} $label',
+                    onPressed: () => engine.setAppMode(a.name, m),
+                  ),
+              ]),
+            ),
+            SizedBox(
+              width: 30,
+              child: a.active
+                  ? null
+                  : RiceButton(label: '×', quiet: true, size: const Size(30, 30), semanticLabel: 'Remove ${_appName(a)}', onPressed: () => engine.removeApp(a.name)),
+            ),
+          ]),
+        if (st.apps.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('no apps yet. play something through openthx.')),
+      ]),
+    );
+  }
+}
+
 // ---- EQ ------------------------------------------------------------------------------
 
 class EqPage extends StatelessWidget {
@@ -879,27 +1155,29 @@ class EqPage extends StatelessWidget {
     final p = Rice.of(context);
     final s = editor.settings;
     if (s == null) return const RiceBox(title: 'global eq', child: Note('loading settings…'));
-    final gains = s.eq;
+    final gains = [for (final g in s.eq) g.round().clamp(EqProfile.minDb, EqProfile.maxDb)];
     final store = editor.profiles;
     final current = store.current;
+
     final profiles = RiceBox(
       title: 'profiles',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Wrap(spacing: 6, runSpacing: 6, children: [
-          for (var i = 0; i < store.profiles.length; i++)
-            RiceButton(
-              label: store.profiles[i].name.toLowerCase(),
-              selected: i == store.selected,
-              semanticLabel: '${store.profiles[i].name} EQ profile${i == store.selected ? ', selected' : ''}',
-              onPressed: () => editor.selectProfile(i),
-            ),
-        ]),
+        for (var i = 0; i < store.profiles.length; i++)
+          _ProfileRow(
+            name: store.profiles[i].name.toLowerCase(),
+            selected: i == store.selected,
+            semanticLabel: '${store.profiles[i].name} EQ profile${i == store.selected ? ', selected' : ''}',
+            onPressed: () => editor.selectProfile(i),
+          ),
         const SizedBox(height: 10),
         Wrap(spacing: 6, runSpacing: 6, children: [
-          RiceButton(label: 'new', quiet: true, semanticLabel: 'New custom EQ profile', onPressed: editor.addProfile),
-          RiceButton(
-            label: 'rename',
-            quiet: true,
+          SquareButton('↑', semanticLabel: 'Move up', onPressed: store.selected == 0 ? null : () => editor.moveProfile(-1)),
+          SquareButton('↓',
+              semanticLabel: 'Move down', onPressed: store.selected == store.profiles.length - 1 ? null : () => editor.moveProfile(1)),
+          SquareButton('+', semanticLabel: 'New custom EQ profile', onPressed: editor.addProfile),
+          SquareButton(
+            '✎',
+            semanticLabel: 'Rename',
             onPressed: current.builtIn
                 ? null
                 : () async {
@@ -907,9 +1185,9 @@ class EqPage extends StatelessWidget {
                     if (name != null) editor.renameProfile(name);
                   },
           ),
-          RiceButton(
-            label: 'delete',
-            quiet: true,
+          SquareButton(
+            '×',
+            semanticLabel: 'Delete',
             onPressed: current.builtIn
                 ? null
                 : () async {
@@ -917,102 +1195,130 @@ class EqPage extends StatelessWidget {
                     if (ok == true) editor.deleteProfile();
                   },
           ),
-          RiceButton(label: '↑', quiet: true, semanticLabel: 'Move up', onPressed: store.selected == 0 ? null : () => editor.moveProfile(-1)),
-          RiceButton(
-            label: '↓',
-            quiet: true,
-            semanticLabel: 'Move down',
-            onPressed: store.selected == store.profiles.length - 1 ? null : () => editor.moveProfile(1),
-          ),
         ]),
       ]),
     );
-    final bands = RiceBox(
-      title: 'global eq · ${current.name.toLowerCase()}',
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(height: 70, width: double.infinity, child: CustomPaint(painter: EqCurve(gains, p.accent, p.line))),
-        const SizedBox(height: 6),
-        for (var i = 0; i < 10; i++)
-          Row(children: [
-            SizedBox(width: 64, child: Text('${bandLabels[i]} hz', style: TextStyle(fontSize: 12, color: p.muted))),
-            Expanded(
-              child: SizedBox(
-                height: 28,
-                child: Slider(
-                  value: gains[i].clamp(-12, 12).toDouble(),
-                  min: -12,
-                  max: 12,
-                  divisions: 24,
-                  semanticFormatterCallback: (v) => '${bandLabels[i]} Hz ${v.round()} dB',
-                  onChanged: (v) {
-                    if (v.round() != gains[i].round()) editor.setBand(i, v.round());
-                  },
+
+    const levels = EqProfile.maxDb - EqProfile.minDb + 1; // 25 cells, +12 at the top
+    Widget column(int band) {
+      final v = gains[band];
+      return Column(children: [
+        for (var k = 0; k < levels; k++)
+          Builder(builder: (context) {
+            final db = EqProfile.maxDb - k;
+            final lit = v >= 0 ? (db >= 0 && db <= v) : (db <= 0 && db >= v);
+            return Expanded(
+              child: Semantics(
+                button: true,
+                label: '${bandLabels[band]} Hz $db dB',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () {
+                      if (db != v) editor.setBand(band, db);
+                    },
+                    child: Container(
+                      margin: const EdgeInsets.only(bottom: 1),
+                      color: lit ? (db == v ? p.fg : p.accent) : (db == 0 ? p.line : p.dim),
+                    ),
+                  ),
                 ),
               ),
-            ),
+            );
+          }),
+      ]);
+    }
+
+    final eq = RiceBox(
+      title: 'global eq · ${current.name.toLowerCase()}',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SizedBox(
+          height: 250,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             SizedBox(
-              width: 56,
-              child: Text('${gains[i] > 0 ? '+' : ''}${gains[i].round()} db', textAlign: TextAlign.right, style: const TextStyle(fontSize: 12)),
+              width: 38,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [for (final t in ['+12', '+6', '0', '-6', '-12']) Text(t, style: TextStyle(fontSize: 10, color: p.muted))],
+              ),
             ),
+            for (var b = 0; b < 10; b++) ...[const SizedBox(width: 6), Expanded(child: column(b))],
           ]),
+        ),
+        const SizedBox(height: 6),
+        Row(children: [
+          const SizedBox(width: 38),
+          for (var b = 0; b < 10; b++) ...[
+            const SizedBox(width: 6),
+            Expanded(
+              child: Column(children: [
+                Text('${gains[b] > 0 ? '+' : ''}${gains[b]}', style: TextStyle(fontSize: 11, color: p.accent)),
+                Text(bandLabels[b], style: TextStyle(fontSize: 11, color: p.muted)),
+              ]),
+            ),
+          ],
+        ]),
       ]),
     );
+
     final effects = RiceBox(
       title: 'effects',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        for (final (i, (effect, label)) in const [
+        for (final (effect, label) in const [
           (Effect.bass, 'bass boost'),
-          (Effect.normalization, 'sound normalization'),
+          (Effect.normalization, 'normalization'),
           (Effect.vocal, 'vocal clarity'),
-        ].indexed)
-          EffectRow(editor: editor, effect: effect, label: label, last: i == 2),
+        ])
+          EffectRow(editor: editor, effect: effect, label: label),
       ]),
     );
-    return Columns(left: _stack([profiles, bands]), right: _stack([effects]), leftFlex: 3, rightFlex: 2);
+    return Columns(left: _stack([profiles]), right: _stack([eq, effects]), leftWidth: 200);
   }
 }
 
-class EqCurve extends CustomPainter {
-  EqCurve(this.gains, this.color, this.grid);
+class _ProfileRow extends StatelessWidget {
+  const _ProfileRow({required this.name, required this.selected, required this.semanticLabel, required this.onPressed});
 
-  final List<double> gains;
-  final Color color;
-  final Color grid;
+  final String name;
+  final bool selected;
+  final String semanticLabel;
+  final VoidCallback onPressed;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final mid = size.height / 2;
-    final dash = Paint()
-      ..color = grid
-      ..strokeWidth = 1;
-    for (var x = 0.0; x < size.width; x += 8) {
-      canvas.drawLine(Offset(x, mid), Offset(x + 4, mid), dash);
-    }
-    final path = Path();
-    for (var i = 0; i < gains.length; i++) {
-      final x = size.width * (i + 0.5) / gains.length;
-      final y = mid - gains[i] / 12 * (mid - 4);
-      i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
-    }
-    canvas.drawPath(
-        path,
-        Paint()
-          ..color = color
-          ..strokeWidth = 2
-          ..style = PaintingStyle.stroke);
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: semanticLabel,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onPressed,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            alignment: Alignment.centerLeft,
+            color: selected ? p.accent : Colors.transparent,
+            child: Text('${selected ? '›' : ' '} $name',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: selected ? p.bg : p.fg, fontWeight: selected ? FontWeight.w700 : FontWeight.w400)),
+          ),
+        ),
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(EqCurve old) => old.gains.toString() != gains.toString() || old.color != color || old.grid != grid;
 }
 
+/// One effect: name, − / level bar / +, value, on/off. Razer's knob takes
+/// whole numbers 10..100; off is the switch.
 class EffectRow extends StatelessWidget {
-  const EffectRow({super.key, required this.editor, required this.effect, required this.label, this.last = false});
+  const EffectRow({super.key, required this.editor, required this.effect, required this.label});
 
   final SettingsEditor editor;
   final Effect effect;
   final String label;
-  final bool last;
 
   @override
   Widget build(BuildContext context) {
@@ -1020,35 +1326,30 @@ class EffectRow extends StatelessWidget {
     final s = editor.settings!;
     final on = s.effectOn(effect);
     final level = (s.effectLevel(effect) * 100).round().clamp(EffectValue.min, EffectValue.max);
-    return CustomPaint(
-      painter: last ? null : _DashedRule(p.line),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(0, 6, 0, 10),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Row(children: [
-            Expanded(child: Text(label)),
-            RiceButton(label: on ? 'on' : 'off', selected: on, semanticLabel: label, onPressed: () => editor.setEffect(effect, on: !on)),
-          ]),
-          // Razer's knob: whole numbers 10..100; off is the switch above.
-          SizedBox(
-            height: 28,
-            child: Slider(
-              value: level.toDouble(),
-              min: EffectValue.min.toDouble(),
-              max: EffectValue.max.toDouble(),
-              divisions: EffectValue.max - EffectValue.min,
-              semanticFormatterCallback: (v) => '$label ${v.round()}',
-              onChanged: (v) {
-                if (v.round() != level) editor.setEffect(effect, value: v.round());
-              },
-            ),
-          ),
-          Note('$level'),
-        ]),
-      ),
+    void set(int v) {
+      if (v != level) editor.setEffect(effect, value: v.clamp(EffectValue.min, EffectValue.max));
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(children: [
+        SizedBox(width: 140, child: Text(label)),
+        SquareButton('−', semanticLabel: '$label down one', onPressed: level > EffectValue.min ? () => set(level - 1) : null),
+        const SizedBox(width: 8),
+        Expanded(child: LevelBar(value: level, on: on, onChanged: set, semantic: '$label level')),
+        const SizedBox(width: 8),
+        SquareButton('+', semanticLabel: '$label up one', onPressed: level < EffectValue.max ? () => set(level + 1) : null),
+        SizedBox(width: 44, child: Text('$level', textAlign: TextAlign.right, style: TextStyle(color: on ? p.accent : p.muted))),
+        const SizedBox(width: 10),
+        SizedBox(
+          width: 46,
+          child: RiceButton(label: on ? 'on' : 'off', selected: on, semanticLabel: label, onPressed: () => editor.setEffect(effect, on: !on)),
+        ),
+      ]),
     );
   }
 }
+
 
 /// Square dialog frame with the accent border, like a floating Hyprland window.
 class RiceDialog extends StatelessWidget {
@@ -1134,174 +1435,184 @@ class DeleteDialog extends StatelessWidget {
       ]);
 }
 
-// ---- Speakers (calibration) ----------------------------------------------------------
+// ---- Calibration ---------------------------------------------------------------------
 
-class SpeakersPage extends StatefulWidget {
-  const SpeakersPage({super.key, required this.editor});
+class CalibrationPage extends StatefulWidget {
+  const CalibrationPage({super.key, required this.editor});
 
   final SettingsEditor editor;
 
   @override
-  State<SpeakersPage> createState() => _SpeakersPageState();
+  State<CalibrationPage> createState() => _CalibrationPageState();
 }
 
-class _SpeakersPageState extends State<SpeakersPage> {
-  int selected = 0;
+class _CalibrationPageState extends State<CalibrationPage> {
+  int selected = 2; // centre, as Razer opens
 
   static const names = Calibration.names;
   static const short = Calibration.short;
 
-  Widget _slider(String label, String value, Slider slider) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Row(children: [Expanded(child: Text(label)), Text(value)]),
-        ),
-        SizedBox(height: 28, child: slider),
-      ]);
+  static String _db(num v) => '${v > 0 ? '+' : ''}${v.round()}';
 
   @override
   Widget build(BuildContext context) {
     final p = Rice.of(context);
     final editor = widget.editor;
+    final engine = editor.engine;
     final s = editor.settings;
-    if (s == null) return const RiceBox(title: 'speakers', child: Note('loading settings…'));
+    if (s == null) return const RiceBox(title: 'calibration', child: Note('loading settings…'));
     final speakers = s.speakers;
-    if (speakers.isEmpty) return const RiceBox(title: 'speakers', child: Note('this profile has no speaker layout.'));
-    final sel = speakers[selected.clamp(0, speakers.length - 1)];
-    final name = names[sel.channel.clamp(0, 7)];
-    final distance = ((speakers.first.range) * 100).clamp(0, 100).toDouble();
-    final testing = editor.engine.status.testChannel >= 0;
-    final field = RiceBox(
-      title: 'speakers',
+    if (speakers.isEmpty) return const RiceBox(title: 'calibration', child: Note('this profile has no speaker layout.'));
+    final sel = speakers.firstWhere((x) => x.channel == selected, orElse: () => speakers.first);
+    final ch = sel.channel.clamp(0, 7);
+    final distance = (speakers.first.range * 100).round().clamp(0, 100);
+    final testing = engine.status.testChannel >= 0;
+
+    final ring = RiceBox(
+      title: 'calibration',
       child: Center(
         child: SizedBox(
-          width: 340,
-          height: 340,
-          child: Stack(children: [
+          width: 400,
+          height: 400,
+          child: Stack(clipBehavior: Clip.none, children: [
             Positioned.fill(child: CustomPaint(painter: _Rings(p.line))),
             Positioned(
-              left: 140,
-              top: 140,
+              left: 172,
+              top: 172,
               child: Container(
-                width: 60,
-                height: 60,
+                width: 56,
+                height: 56,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: p.accent, width: 2)),
-                child: Note('you'),
+                child: const Note('you'),
               ),
             ),
             for (final sp in speakers)
-              if (sp.channel != 3) // the subwoofer has no position
-                _speaker(sp, sp.channel == sel.channel),
+              if (sp.channel != 3) ..._speaker(sp, sp.channel == sel.channel, p), // the subwoofer has no position
           ]),
         ),
       ),
     );
-    final controls = RiceBox(
-      title: name.toLowerCase(),
+
+    final (lo, hi) = Calibration.sectors[ch];
+    void turn(double d) => editor.edit((x) => x.setSpeakerAzimuth(sel.channel, (sel.azimuth + d).clamp(lo, hi).roundToDouble()));
+    final gain = sel.gainDb.round().clamp(Calibration.minGainDb.round(), Calibration.maxGainDb.round());
+    final speaker = RiceBox(
+      title: 'speaker · ${short[ch].toLowerCase()}',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        _slider(
-          'volume',
-          '${sel.gainDb > 0 ? '+' : ''}${sel.gainDb.round()} db',
-          Slider(
-            value: sel.gainDb.clamp(Calibration.minGainDb, Calibration.maxGainDb).toDouble(),
-            min: Calibration.minGainDb,
-            max: Calibration.maxGainDb,
-            divisions: 18,
-            semanticFormatterCallback: (v) => '$name volume ${v.round()} dB',
-            onChanged: (v) => editor.edit((x) => x.setSpeakerGain(sel.channel, v.roundToDouble())),
-          ),
-        ),
         if (sel.channel != 3) ...[
-          Builder(builder: (context) {
-            final (lo, hi) = Calibration.sectors[sel.channel.clamp(0, 7)];
-            return _slider(
-              'angle',
-              '${sel.azimuth.round()}°',
-              Slider(
-                value: sel.azimuth.clamp(lo, hi).toDouble(),
-                min: lo,
-                max: hi,
-                divisions: (hi - lo).round(),
-                semanticFormatterCallback: (v) => '$name angle ${v.round()} degrees',
-                onChanged: (v) => editor.edit((x) => x.setSpeakerAzimuth(sel.channel, v.roundToDouble())),
-              ),
-            );
-          }),
-          _slider(
-            'speaker distance',
-            '${(sel.range * 100).round()}',
-            Slider(
-              value: (sel.range * 100).clamp(0, 100).toDouble(),
-              min: 0,
-              max: 100,
-              divisions: 100,
-              semanticFormatterCallback: (v) => '$name distance ${v.round()}',
-              onChanged: (v) => editor.edit((x) => x.setSpeakerRange(sel.channel, v.roundToDouble() / 100)),
-            ),
+          _row(
+            context,
+            'angle',
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              SquareButton('«', semanticLabel: 'Rotate left 10 degrees', onPressed: sel.azimuth > lo ? () => turn(-10) : null),
+              const SizedBox(width: 4),
+              SquareButton('‹', semanticLabel: 'Rotate left 1 degree', onPressed: sel.azimuth > lo ? () => turn(-1) : null),
+              SizedBox(width: 58, child: Text('${sel.azimuth.round()}°', textAlign: TextAlign.center)),
+              SquareButton('›', semanticLabel: 'Rotate right 1 degree', onPressed: sel.azimuth < hi ? () => turn(1) : null),
+              const SizedBox(width: 4),
+              SquareButton('»', semanticLabel: 'Rotate right 10 degrees', onPressed: sel.azimuth < hi ? () => turn(10) : null),
+            ]),
+            last: true,
           ),
+          Note('this speaker only · ${lo.round()}° to ${hi.round()}°, as in razer'),
+          const SizedBox(height: 10),
         ],
-      ]),
-    );
-    final all = RiceBox(
-      title: 'all speakers',
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        _slider(
-          'distance',
-          '${distance.round()}',
-          Slider(
-            value: distance,
-            min: 0,
-            max: 100,
-            divisions: 100,
-            semanticFormatterCallback: (v) => 'Distance ${v.round()}',
-            onChanged: (v) => editor.edit((x) => x.setDistance(v.roundToDouble() / 100)),
-          ),
+        Text.rich(TextSpan(children: [
+          const TextSpan(text: 'volume '),
+          TextSpan(text: '${_db(gain)} db', style: TextStyle(color: p.accent)),
+        ])),
+        const SizedBox(height: 6),
+        SegBar(
+          count: 19,
+          lit: (i) => i - 6 <= gain,
+          mark: gain + 6,
+          semantic: (i) => '${names[ch]} volume ${i - 6} dB',
+          pick: (i) {
+            if (i - 6 != gain) editor.edit((x) => x.setSpeakerGain(sel.channel, (i - 6).toDouble()));
+          },
         ),
-        const SizedBox(height: 10),
-        Wrap(spacing: 6, runSpacing: 6, children: [
-          RiceButton(
-            label: testing ? 'stop' : 'test sound',
-            selected: true,
-            semanticLabel: 'Play a test sound on every speaker',
-            onPressed: () => testing ? editor.engine.stopTest() : editor.engine.testSpeakers(),
-          ),
-          RiceButton(
-            label: 'reset',
-            semanticLabel: 'Reset calibration to defaults',
-            onPressed: () => editor.edit((x) => x.resetCalibration()),
-          ),
-        ]),
-        const SizedBox(height: 10),
-        const Note('place the virtual speakers where you hear them. picking a speaker plays its test sound, as razer does.'),
+        const SizedBox(height: 3),
+        _scale(p, ['-6', '0', '+12']),
       ]),
     );
-    return Columns(left: _stack([field]), right: _stack([controls, all]));
+
+    final dist = RiceBox(
+      title: 'distance · all speakers',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text.rich(TextSpan(children: [
+          const TextSpan(text: 'moves every speaker together '),
+          TextSpan(text: '$distance', style: TextStyle(color: p.accent)),
+        ])),
+        const SizedBox(height: 6),
+        SegBar(
+          count: 101,
+          lit: (i) => i <= distance,
+          mark: distance,
+          semantic: (i) => 'Distance $i',
+          pick: (i) {
+            if (i != distance) editor.edit((x) => x.setDistance(i / 100));
+          },
+        ),
+        const SizedBox(height: 3),
+        _scale(p, ['0', '100']),
+      ]),
+    );
+
+    final output = RiceBox(
+      title: 'output · ${_deviceShort(engine.status.output)}',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          RiceButton(
+              label: 'test', selected: true, semanticLabel: 'Test ${names[ch]}', onPressed: () => engine.testSpeakers(sel.channel)),
+          const SizedBox(width: 8),
+          RiceButton(
+            label: testing ? 'stop' : 'test all',
+            semanticLabel: 'Play a test sound on every speaker',
+            onPressed: () => testing ? engine.stopTest() : engine.testSpeakers(),
+          ),
+          const Spacer(),
+          RiceButton(label: 'reset', semanticLabel: 'Reset calibration to defaults', onPressed: () => editor.edit((x) => x.resetCalibration())),
+        ]),
+        const SizedBox(height: 8),
+        const Note('picking a speaker plays its test sound. auto-saves; reset restores thx defaults.'),
+      ]),
+    );
+    return Columns(left: _stack([ring]), right: _stack([speaker, dist, output]), leftWidth: 440);
   }
 
-  Widget _speaker(Speaker sp, bool isSelected) {
-    final r = 40 + (sp.range * 100).clamp(0, 100) * 1.2;
+  Widget _scale(RicePalette p, List<String> labels) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [for (final t in labels) Text(t, style: TextStyle(fontSize: 10, color: p.muted))],
+      );
+
+  List<Widget> _speaker(Speaker sp, bool isSelected, RicePalette p) {
+    final r = 170 - (100 - (sp.range * 100).clamp(0, 100)) * 0.9;
     final a = sp.azimuth * math.pi / 180;
-    final x = 170 + r * math.sin(a), y = 170 - r * math.cos(a);
-    return Positioned(
-      left: x - 22,
-      top: y - 22,
-      child: RiceButton(
-        label: short[sp.channel.clamp(0, 7)].toLowerCase(),
-        selected: isSelected,
-        size: const Size(44, 44),
-        semanticLabel: '${names[sp.channel.clamp(0, 7)]} speaker',
-        // As in Razer's map: picking a speaker also plays its test sound.
-        onPressed: () {
-          setState(() => selected = sp.channel);
-          widget.editor.engine.testSpeakers(sp.channel);
-        },
+    final x = 200 + r * math.sin(a), y = 200 - r * math.cos(a);
+    final ch = sp.channel.clamp(0, 7);
+    return [
+      Positioned(
+        left: x - 20,
+        top: y - 20,
+        child: RiceButton(
+          label: short[ch].toLowerCase(),
+          selected: isSelected,
+          size: const Size(40, 40),
+          semanticLabel: '${names[ch]} speaker, ${_db(sp.gainDb)} dB',
+          // As in Razer's map: picking a speaker also plays its test sound.
+          onPressed: () {
+            setState(() => selected = sp.channel);
+            widget.editor.engine.testSpeakers(sp.channel);
+          },
+        ),
       ),
-    );
+      Positioned(left: x + 22, top: y - 22, child: Text(_db(sp.gainDb), style: TextStyle(fontSize: 10, color: p.muted))),
+    ];
   }
 }
 
-/// Dashed distance rings around the listener.
+/// Distance rings around the listener: solid outside, dashed inside.
 class _Rings extends CustomPainter {
   _Rings(this.color);
 
@@ -1313,7 +1624,8 @@ class _Rings extends CustomPainter {
       ..color = color
       ..style = PaintingStyle.stroke;
     final c = size.center(Offset.zero);
-    for (final r in [150.0, 75.0]) {
+    canvas.drawCircle(c, 180, paint);
+    for (final r in [120.0, 60.0]) {
       for (var a = 0.0; a < 2 * math.pi; a += 0.12) {
         canvas.drawArc(Rect.fromCircle(center: c, radius: r), a, 0.06, false, paint);
       }
@@ -1324,7 +1636,7 @@ class _Rings extends CustomPainter {
   bool shouldRepaint(_Rings old) => old.color != color;
 }
 
-// ---- Game profiles -------------------------------------------------------------------
+// ---- Games ---------------------------------------------------------------------------
 
 /// Display name for a profile file: "Valorant_COM" -> Valorant, Competitive.
 class ProfileName {
@@ -1379,191 +1691,47 @@ class ProfileName {
   }
 }
 
-class GamesPage extends StatefulWidget {
+/// Read-only list of the games THX has profiles for, and their modes.
+class GamesPage extends StatelessWidget {
   const GamesPage({super.key, required this.engine});
 
   final EngineClient engine;
 
   @override
-  State<GamesPage> createState() => _GamesPageState();
-}
-
-class _GamesPageState extends State<GamesPage> {
-  String query = '';
-
-  @override
   Widget build(BuildContext context) {
     final p = Rice.of(context);
-    final st = widget.engine.status;
-    // Group COM/IMM files per game.
-    final games = <String, ({String title, String? com, String? imm})>{};
-    final own = <String>[];
-    for (final file in st.profiles) {
+    final games = <String, ({String title, bool com, bool imm})>{};
+    for (final file in engine.status.profiles) {
       final n = ProfileName.parse(file);
-      if (n.mode == null) {
-        own.add(file);
-        continue;
-      }
-      final g = games[n.base] ?? (title: n.title, com: null, imm: null);
-      games[n.base] = n.mode == 'Competitive' ? (title: g.title, com: file, imm: g.imm) : (title: g.title, com: g.com, imm: file);
+      if (n.mode == null) continue;
+      final g = games[n.base] ?? (title: n.title, com: false, imm: false);
+      games[n.base] = (title: g.title, com: g.com || n.mode == 'Competitive', imm: g.imm || n.mode == 'Environmental');
     }
-    final rows = games.values.where((g) => query.isEmpty || g.title.toLowerCase().contains(query.toLowerCase())).toList()
-      ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-
-    Widget chip(String? file, String label) {
-      if (file == null) return const SizedBox.shrink();
-      final active = file == st.profile;
-      return RiceButton(
-        label: label,
-        selected: active,
-        semanticLabel: '${ProfileName.parse(file).title} $label',
-        onPressed: active ? () {} : () => widget.engine.setProfile(file),
-      );
-    }
-
-    return _stack([
-      RiceBox(
-        title: 'my profiles',
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          for (final (i, file) in own.indexed)
-            DashedRow(last: i == own.length - 1, children: [
-              Expanded(
-                  child: Text(ProfileName.parse(file).title.toLowerCase(),
-                      style: TextStyle(color: file == st.profile ? p.accent : p.fg, fontWeight: file == st.profile ? FontWeight.w700 : FontWeight.w400))),
-              RiceButton(label: file == st.profile ? 'active' : 'use', selected: file == st.profile, onPressed: () => widget.engine.setProfile(file)),
-            ]),
-          if (own.isEmpty) const Note('none.'),
-        ]),
-      ),
-      RiceBox(
-        title: 'game profiles',
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          TextField(
-            onChanged: (v) => setState(() => query = v),
-            style: const TextStyle(fontSize: 13),
-            decoration: _fieldDecoration(p, hint: 'search games'),
-          ),
-          const SizedBox(height: 6),
-          for (final (i, g) in rows.indexed)
-            DashedRow(last: i == rows.length - 1, children: [
-              Expanded(
-                child: Text(g.title.toLowerCase(),
-                    style: TextStyle(color: st.profile == g.com || st.profile == g.imm ? p.accent : p.fg)),
-              ),
-              chip(g.com, 'competitive'),
-              const SizedBox(width: 6),
-              chip(g.imm, 'environmental'),
-            ]),
-          if (rows.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('no games match.')),
-        ]),
-      ),
-    ]);
-  }
-}
-
-// ---- Per-app sound modes ----------------------------------------------------------
-
-String _appName(AppMode a) => (a.game.isNotEmpty ? a.game : (a.title.isNotEmpty ? a.title : a.name)).toLowerCase();
-
-/// Short lowercase label of an app mode.
-String modeLabel(String mode) => switch (mode) {
-      'IMM' => 'env',
-      'COM' => 'comp',
-      _ => mode.toLowerCase(),
-    };
-
-/// Razer-style app list: stereo, THX Spatial or crisp for every app, plus the
-/// game's own THX modes for games Razer recognises by executable name.
-class AppsPage extends StatelessWidget {
-  const AppsPage({super.key, required this.engine});
-
-  final EngineClient engine;
-
-  static const _order = ['stereo', 'spatial', 'crisp', 'IMM', 'COM'];
-
-  @override
-  Widget build(BuildContext context) {
-    final p = Rice.of(context);
-    final st = engine.status;
+    final rows = games.values.toList()..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    Widget cell(bool yes) =>
+        SizedBox(width: 160, child: Text(yes ? '✓ available' : '—', style: TextStyle(color: yes ? p.accent : p.muted)));
     return RiceBox(
-      title: 'apps',
+      title: 'supported games',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          const Expanded(child: Note('each app plays in its own mode. games in thx\'s list also get their game profile.')),
-          const SizedBox(width: 10),
-          RiceButton(label: 'import from razer thx', quiet: true, onPressed: engine.importRazer),
-        ]),
-        const SizedBox(height: 4),
-        const Note('stereo: no thx · spatial: 8 virtual speakers · crisp: spatial, no room · env / comp: the game\'s thx profile'),
-        const SizedBox(height: 6),
-        for (final (i, a) in st.apps.indexed)
-          DashedRow(last: i == st.apps.length - 1, children: [
-            SizedBox(
-              width: 200,
-              child: Text(_appName(a),
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: a.active ? p.accent : p.fg, fontWeight: a.active ? FontWeight.w700 : FontWeight.w400)),
-            ),
-            SizedBox(width: 70, child: Note(a.active ? 'playing' : 'idle')),
-            Expanded(
-              child: Wrap(spacing: 6, runSpacing: 6, children: [
-                for (final m in _order.where(a.modes.contains))
-                  RiceButton(
-                    label: modeLabel(m),
-                    selected: a.mode == m,
-                    semanticLabel: '${_appName(a)} ${modeLabel(m)}',
-                    onPressed: () => engine.setAppMode(a.name, m),
-                  ),
-              ]),
-            ),
-            SizedBox(
-              width: 30,
-              child: a.active
-                  ? null
-                  : RiceButton(label: '×', quiet: true, size: const Size(30, 30), semanticLabel: 'Remove ${_appName(a)}', onPressed: () => engine.removeApp(a.name)),
-            ),
+        const Note("games with a thx profile. set a game's mode in apps once it has played."),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.line))),
+          child: Row(children: [
+            const Expanded(child: Note('game')),
+            SizedBox(width: 160, child: Note('environmental')),
+            SizedBox(width: 160, child: Note('competitive')),
           ]),
-        if (st.apps.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('no apps yet. play something through openthx.')),
+        ),
+        for (final (i, g) in rows.indexed)
+          DashedRow(last: i == rows.length - 1, children: [
+            Expanded(child: Text(g.title.toLowerCase(), overflow: TextOverflow.ellipsis)),
+            cell(g.imm),
+            cell(g.com),
+          ]),
+        if (rows.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('no game profiles found.')),
       ]),
-    );
-  }
-}
-
-/// Start the engine at logon, so openTHX processes audio without its window
-/// (a Run entry on Windows, a systemd user unit on Linux).
-class StartWithWindows extends StatefulWidget {
-  const StartWithWindows({super.key, required this.engine});
-
-  final EngineClient engine;
-
-  @override
-  State<StartWithWindows> createState() => _StartWithWindowsState();
-}
-
-class _StartWithWindowsState extends State<StartWithWindows> {
-  bool? on;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.engine.startsWithWindows().then((v) {
-      if (mounted) setState(() => on = v);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RiceButton(
-      label: '${Platform.isLinux ? 'starts at login' : 'starts with windows'}: ${on == true ? 'on' : 'off'}',
-      selected: on == true,
-      semanticLabel: Platform.isLinux ? 'Start openTHX at login' : 'Start openTHX with Windows',
-      onPressed: on == null
-          ? null
-          : () async {
-              await widget.engine.setStartWithWindows(!on!);
-              final v = await widget.engine.startsWithWindows();
-              if (mounted) setState(() => on = v);
-            },
     );
   }
 }
