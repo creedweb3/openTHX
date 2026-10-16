@@ -9,6 +9,7 @@ import 'engine.dart';
 import 'eq_profiles.dart';
 import 'rice.dart';
 import 'settings.dart';
+import 'setup_check.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -887,9 +888,9 @@ class _AudioPageState extends State<AudioPage> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _row(context, Platform.isLinux ? 'start with login' : 'start with windows', StartWithWindows(engine: engine)),
         _row(context, 'import razer thx settings', RiceButton(label: 'import', onPressed: engine.importRazer)),
-        _row(context, 'quit openthx (stops audio processing)', RiceButton(label: 'quit', onPressed: () => quitOpenThx(engine)),
-            last: !Platform.isWindows),
+        _row(context, 'quit openthx (stops audio processing)', RiceButton(label: 'quit', onPressed: () => quitOpenThx(engine))),
         if (Platform.isWindows) ...[const SizedBox(height: 8), RestartThxButton(engine: engine)],
+        if (Platform.isWindows || Platform.isLinux) ...[const SizedBox(height: 8), SetupCheckPanel(engine: engine)],
       ]),
     );
 
@@ -1095,6 +1096,118 @@ class _RestartThxButtonState extends State<RestartThxButton> {
       Note(message ?? 'if real thx is not taking effect. full restart also restarts windows audio; playing apps need pause/play after.'),
     ]);
   }
+}
+
+/// "check setup": a ✓ / ✗ list of everything openTHX needs on this platform,
+/// and a fix for only what is missing. Fixes that need admin rights, a
+/// download or a reboot are listed in one confirm first.
+class SetupCheckPanel extends StatefulWidget {
+  const SetupCheckPanel({super.key, required this.engine});
+
+  final EngineClient engine;
+
+  @override
+  State<SetupCheckPanel> createState() => _SetupCheckPanelState();
+}
+
+class _SetupCheckPanelState extends State<SetupCheckPanel> {
+  late final setup = SetupCheck(widget.engine);
+  List<SetupItem>? items;
+  bool busy = false, fixed = false;
+  String? message;
+
+  Future<void> _check() async {
+    setState(() {
+      busy = true;
+      fixed = false;
+      message = 'checking…';
+    });
+    final r = await setup.check();
+    if (mounted) {
+      setState(() {
+        items = r;
+        busy = false;
+        message = null;
+      });
+    }
+  }
+
+  Future<void> _fix() async {
+    final todo = items!.where((i) => !i.ok && i.fix.isNotEmpty).toList();
+    final needs = {for (final i in todo) ...i.needs};
+    if (needs.isNotEmpty && await showDialog<bool>(context: context, builder: (_) => _FixDialog(items: todo, needs: needs)) != true) return;
+    setState(() {
+      busy = true;
+      message = Platform.isLinux ? 'setup runs in a terminal. close it when done.' : 'fixing…';
+    });
+    final r = await setup.fix(items!);
+    if (mounted) {
+      setState(() {
+        items = r;
+        busy = false;
+        fixed = true;
+        message = null;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    final list = items;
+    final bad = list?.where((i) => !i.ok).toList() ?? const <SetupItem>[];
+    final fixable = bad.any((i) => i.fix.isNotEmpty);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        RiceButton(label: 'check setup (${Platform.isWindows ? 'windows' : 'linux'})', onPressed: busy ? null : _check),
+        if (fixable && !busy) RiceButton(label: 'fix missing', warn: true, onPressed: _fix),
+      ]),
+      if (list != null && !busy) ...[
+        const SizedBox(height: 6),
+        for (final i in list)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 1),
+            child: Text.rich(TextSpan(children: [
+              TextSpan(text: i.ok ? '✓ ' : '✗ ', style: TextStyle(color: i.ok ? p.accent : p.warn, fontWeight: FontWeight.w700)),
+              TextSpan(text: i.name),
+              TextSpan(text: i.detail.isEmpty ? '' : '  ${i.detail}', style: TextStyle(color: p.muted)),
+            ]), style: const TextStyle(fontSize: 12)),
+          ),
+      ],
+      const SizedBox(height: 6),
+      Note(message ??
+          switch ((list, bad.isEmpty, fixable)) {
+            (null, _, _) => 'checks everything openthx needs and fixes only what is missing.',
+            (_, true, _) => fixed ? 'all set.' : 'all set. nothing changed.',
+            (_, false, true) => 'fix missing changes only the ✗ lines.',
+            _ => 'the ✗ lines need fixing by hand${Platform.isLinux ? ' (setup.sh prints the lines to add)' : ''}.',
+          }),
+    ]);
+  }
+}
+
+/// One confirm for the fixes that need admin rights, a download or a reboot.
+class _FixDialog extends StatelessWidget {
+  const _FixDialog({required this.items, required this.needs});
+
+  final List<SetupItem> items;
+  final Set<String> needs;
+
+  @override
+  Widget build(BuildContext context) => RiceDialog(title: 'fix setup', children: [
+        for (final i in items) Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('› ${i.name}: ${i.fix}', style: const TextStyle(fontSize: 12))),
+        const SizedBox(height: 8),
+        Note([
+          if (needs.contains('download')) 'downloads files',
+          if (needs.contains('admin')) Platform.isLinux ? 'asks for your sudo password' : 'asks for admin rights',
+          if (needs.contains('reboot')) 'may need a reboot',
+        ].join(' · ')),
+        const SizedBox(height: 14),
+        Wrap(alignment: WrapAlignment.end, spacing: 6, runSpacing: 6, children: [
+          RiceButton(label: 'cancel', quiet: true, onPressed: () => Navigator.pop(context, false)),
+          RiceButton(label: 'fix', warn: true, selected: true, onPressed: () => Navigator.pop(context, true)),
+        ]),
+      ]);
 }
 
 /// Start the engine at logon, so openTHX processes audio without its window

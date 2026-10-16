@@ -442,6 +442,9 @@ WantedBy=default.target
     await _restartEngine();
   }
 
+  /// Start a fresh engine, e.g. after its files or devices were fixed.
+  Future<void> restartEngine() => _restartEngine();
+
   Future<void> _restartEngine() async {
     restartingThx = true;
     try {

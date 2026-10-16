@@ -9,6 +9,8 @@
 #
 #   packaging/linux/setup.sh [install] [options]
 #   packaging/linux/setup.sh uninstall [--dry-run] [--yes]
+#   packaging/linux/setup.sh --check     report each requirement (✓ / ✗) and
+#                                        change nothing; exit 1 if one is missing
 #
 # Options:
 #   --import <dir>       folder from packaging/windows/export_for_linux.ps1
@@ -22,7 +24,8 @@
 #   --yes                take the default answer to every question
 set -euo pipefail
 
-repo=$(cd "$(dirname "$0")/../.." && pwd)
+# Also through the link install leaves at ~/.local/opt/openthx/setup.sh.
+repo=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 root=$HOME/.local/opt/openthx           # same as packaging/linux/openthx-engine.service
 prefix=$HOME/.local/share/openthx/wine  # docs/LINUX_PORT.md 3.6
 unit=$HOME/.config/systemd/user/openthx-engine.service
@@ -34,6 +37,7 @@ action=install dry=0 yes=0 no_app=0 import='' dll='' thxhost='' bundle=''
 while [ $# -gt 0 ]; do
     case $1 in
         install | uninstall) action=$1 ;;
+        --check) action=check ;;
         --import) import=${2:?--import needs a folder}; shift ;;
         --dll) dll=${2:?--dll needs a file}; shift ;;
         --thxhost) thxhost=${2:?--thxhost needs a file}; shift ;;
@@ -88,6 +92,7 @@ put() {
     if [ -f "$3" ] && cmp -s "$2" "$3"; then note "up to date: $(short "$3")"; return 0; fi
     run install -Dm"$1" "$2" "$3"
     note "installed $(short "$3")"
+    changed=1
 }
 put_config() {
     if [ -f "$3" ] && ! cmp -s "$2" "$3"; then backup "$3"; fi
@@ -169,12 +174,31 @@ step_realtime() {
     fi
 }
 
+# newer_than <file> <path...>: true when file is missing or a source file
+# under the paths is newer than it.
+newer_than() {
+    local f=$1
+    shift
+    [ -e "$f" ] || return 0
+    [ -n "$(find "$@" -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.dart' -o -name '*.yaml' -o -name '*.txt' \) \
+        -newer "$f" -print -quit 2>/dev/null)" ]
+}
+engine_sources=("$repo/engine/core" "$repo/engine/linux" "$repo/engine/thx_apo.cpp" "$repo/engine/thx_apo.h" "$repo/engine/thx_mfx_resampler.h")
+
 step_engine() {
     say "engine"
-    run sh "$repo/engine/linux/build.sh"
+    if newer_than "$repo/engine/linux/openthx-engine" "${engine_sources[@]}"; then
+        run sh "$repo/engine/linux/build.sh"
+    else
+        note "build up to date"
+    fi
     put 755 "$repo/engine/linux/openthx-engine" "$root/engine/openthx-engine"
     # engine/openthx-engine finds the host one folder up (engine/linux/main.cpp).
     put 644 "$thxhost" "$root/openthx-thxhost.exe"
+}
+
+wine_drivers_off() {
+    grep -qx '"Audio"=""' "$prefix/user.reg" 2>/dev/null && grep -qx '"Graphics"="null"' "$prefix/user.reg" 2>/dev/null
 }
 
 step_wine() {
@@ -186,9 +210,13 @@ step_wine() {
         run env WINEPREFIX="$prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" wineboot -i
     fi
     # No audio or graphics drivers inside the prefix (docs/LINUX_PORT.md 3.6).
-    run env WINEPREFIX="$prefix" WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /t REG_SZ /d '' /f
-    run env WINEPREFIX="$prefix" WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\Drivers' /v Graphics /t REG_SZ /d null /f
-    run env WINEPREFIX="$prefix" wineserver -w
+    if wine_drivers_off; then
+        note "audio and graphics drivers off"
+    else
+        run env WINEPREFIX="$prefix" WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /t REG_SZ /d '' /f
+        run env WINEPREFIX="$prefix" WINEDEBUG=-all wine reg add 'HKCU\Software\Wine\Drivers' /v Graphics /t REG_SZ /d null /f
+        run env WINEPREFIX="$prefix" wineserver -w
+    fi
     put 644 "$dll" "$prefix/drive_c/windows/system32/RZTHXHPAPO.dll"
 }
 
@@ -236,7 +264,10 @@ step_app() {
                 [ -d /opt/flutter/bin ] && PATH=/opt/flutter/bin:$PATH
             fi
         fi
-        if command -v flutter >/dev/null || ((dry)); then
+        if ! newer_than "$built/openthx" "$repo/app/lib" "$repo/app/linux" "$repo/app/pubspec.yaml"; then
+            note "build up to date"
+            bundle=$built
+        elif command -v flutter >/dev/null || ((dry)); then
             if ((dry)); then
                 note "[dry-run] (cd $(short "$repo/app") && flutter build linux --release)"
             else
@@ -259,6 +290,7 @@ step_app() {
         run mkdir -p "$root"
         run cp -R "$bundle" "$root/app"
         note "installed $(short "$root/app")"
+        changed=1
     fi
     put 644 "$repo/packaging/linux/openthx.desktop" "$HOME/.local/share/applications/openthx.desktop"
 }
@@ -266,13 +298,17 @@ step_app() {
 step_unit() {
     say "systemd user unit"
     put_config 644 "$repo/packaging/linux/openthx-engine.service" "$unit"
-    run systemctl --user daemon-reload
+    if ((changed)); then run systemctl --user daemon-reload; fi
     if pgrep -x -u "$(id -u)" openthx-engine >/dev/null && ! engine_active; then
         note "an engine started by the app is running: quit it in the app first, or the unit's engine cannot take the control port"
     fi
     if user_systemd is-enabled --quiet openthx-engine.service; then
-        run systemctl --user restart openthx-engine.service
-        note "enabled; restarted with the new files"
+        if ((changed)) || ! engine_active; then
+            run systemctl --user restart openthx-engine.service
+            note "enabled; restarted with the new files"
+        else
+            note "enabled and running"
+        fi
     elif ask "start the engine now and at every login?"; then
         run systemctl --user enable --now openthx-engine.service
     else
@@ -296,6 +332,11 @@ rice_check() {
 step_rice() {
     say "Hyprland rice"
     put 755 "$repo/packaging/linux/openthx-ctl" "$HOME/.local/bin/openthx-ctl"
+    # The app's "check setup" button runs this script through this link.
+    if [ "$(readlink "$root/setup.sh" 2>/dev/null)" != "$repo/packaging/linux/setup.sh" ]; then
+        run mkdir -p "$root"
+        run ln -sfn "$repo/packaging/linux/setup.sh" "$root/setup.sh"
+    fi
     case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) note "~/.local/bin is not on PATH (Waybar and the bind use the full path)" ;; esac
     rice_seen=0 rice_missing=0
     local waybar=$HOME/.config/waybar/config.jsonc
@@ -339,7 +380,7 @@ step_check() {
 }
 
 install_all() {
-    relogin=0
+    relogin=0 changed=0
     check_system
     find_sources
     step_packages
@@ -358,6 +399,81 @@ install_all() {
     note "open openTHX from the launcher, or $(short "$root/app/openthx")"
 }
 
+# --- check -----------------------------------------------------------------
+
+# item <0|1> <name> <detail>: one "✓ name: detail" / "✗ name: detail" line
+# (the app shows these).
+item() {
+    if [ "$1" = 1 ]; then printf '✓ %s: %s\n' "$2" "$3"; else printf '✗ %s: %s\n' "$2" "$3"; bad=1; fi
+}
+
+# Reports every requirement and changes nothing; exit 1 when one is missing.
+check_all() {
+    bad=0
+    if ! command -v pacman >/dev/null; then item 0 "arch linux" "pacman not found"; exit 1; fi
+    local miss f ok
+
+    if pacman -Q wine >/dev/null 2>&1; then item 1 wine "installed"
+    elif pacman-conf --repo-list | grep -qx multilib; then item 0 wine "not installed"
+    else item 0 wine "not installed; [multilib] is off in /etc/pacman.conf"; fi
+    miss=$(pkg_missing pipewire wireplumber pipewire-pulse | paste -sd' ')
+    if [ -z "$miss" ]; then item 1 pipewire "pipewire, wireplumber, pipewire-pulse"; else item 0 pipewire "missing: $miss"; fi
+    miss=$(pkg_missing base-devel pkgconf realtime-privileges jq libnotify | paste -sd' ')
+    if [ -z "$miss" ]; then item 1 "other packages" "base-devel, pkgconf, realtime-privileges, jq, libnotify"
+    else item 0 "other packages" "missing: $miss"; fi
+    if id -nG | tr ' ' '\n' | grep -qx realtime; then item 1 "realtime group" "$USER is in it"
+    else item 0 "realtime group" "$USER is not in it"; fi
+
+    if [ ! -f "$prefix/system.reg" ]; then item 0 "wine prefix" "$(short "$prefix") missing"
+    elif [ "$(sha256sum "$prefix/drive_c/windows/system32/RZTHXHPAPO.dll" 2>/dev/null | cut -d' ' -f1)" != "$dll_sha" ]; then
+        item 0 "wine prefix" "RZTHXHPAPO.dll missing or a different build"
+    elif ! wine_drivers_off; then item 0 "wine prefix" "audio/graphics drivers not off"
+    else item 1 "wine prefix" "$(short "$prefix") with RZTHXHPAPO.dll"; fi
+
+    local built=$repo/engine/linux/openthx-engine
+    if [ ! -x "$root/engine/openthx-engine" ]; then item 0 engine "not installed in $(short "$root/engine")"
+    elif [ ! -f "$root/openthx-thxhost.exe" ]; then item 0 engine "openthx-thxhost.exe missing"
+    elif [ -x "$built" ] && newer_than "$built" "${engine_sources[@]}"; then item 0 engine "sources changed since the build"
+    elif [ -x "$built" ] && ! cmp -s "$built" "$root/engine/openthx-engine"; then item 0 engine "installed one differs from the build"
+    else item 1 engine "$(short "$root/engine/openthx-engine")"; fi
+
+    miss=''
+    for f in device.pb spatial.pb; do [ -f "$root/profiles/$f" ] || miss+="${miss:+ }$f"; done
+    if [ -z "$miss" ]; then item 1 profiles "device.pb, spatial.pb"; else item 0 profiles "missing: $miss"; fi
+
+    ok=1
+    for f in client.conf.d pipewire-pulse.conf.d; do
+        cmp -s "$repo/engine/linux/conf/openthx-upmix.conf" "$HOME/.config/pipewire/$f/openthx-upmix.conf" || ok=0
+    done
+    if ((ok)); then item 1 "pipewire drop-ins" "openthx-upmix.conf"; else item 0 "pipewire drop-ins" "openthx-upmix.conf missing or old"; fi
+
+    if ((!no_app)); then
+        if [ -x "$root/app/openthx" ]; then item 1 app "$(short "$root/app")"; else item 0 app "not installed in $(short "$root/app")"; fi
+    fi
+
+    if ! cmp -s "$repo/packaging/linux/openthx-engine.service" "$unit"; then item 0 "systemd unit" "$(short "$unit") missing or old"
+    elif ! user_systemd is-enabled --quiet openthx-engine.service; then item 0 "systemd unit" "not enabled"
+    elif engine_active; then item 1 "systemd unit" "enabled, running"
+    else item 1 "systemd unit" "enabled"; fi
+
+    if cmp -s "$repo/packaging/linux/openthx-ctl" "$HOME/.local/bin/openthx-ctl"; then item 1 openthx-ctl "$(short "$HOME/.local/bin/openthx-ctl")"
+    else item 0 openthx-ctl "$(short "$HOME/.local/bin/openthx-ctl") missing or old"; fi
+
+    # Rice entries, only for the configs this machine has (as step_rice).
+    local waybar=$HOME/.config/waybar/config.jsonc mako=$HOME/.config/wallust/templates/mako entry name file pat
+    [ -e "$waybar" ] || waybar=$HOME/.config/waybar/config
+    [ -e "$mako" ] || mako=$HOME/.config/mako/config
+    for entry in "waybar|$waybar|custom/openthx" "hyprland bind|$HOME/.config/hypr/hyprland.conf|openthx-ctl pick" \
+        "mako rule|$mako|app-name=openthx" "wallust|$HOME/.config/wallust/wallust.toml|openthx"; do
+        IFS='|' read -r name file pat <<<"$entry"
+        [ -e "$file" ] || continue
+        if grep -q -- "$pat" "$file"; then item 1 "$name" "$(short "$file")"
+        else item 0 "$name" "no openthx entry in $(short "$file") (setup prints the lines to add)"; fi
+    done
+    if command -v rofi >/dev/null; then item 1 rofi "installed"; else item 0 rofi "not installed (openthx-ctl pick needs it)"; fi
+    exit $bad
+}
+
 # --- uninstall -------------------------------------------------------------
 
 uninstall_all() {
@@ -371,7 +487,7 @@ uninstall_all() {
     pgrep -x -u "$(id -u)" openthx-engine >/dev/null && note "an engine started by the app is still running: quit it in the app"
     say "files"
     local f
-    for f in "$root/engine" "$root/app" "$root/openthx-thxhost.exe" \
+    for f in "$root/engine" "$root/app" "$root/openthx-thxhost.exe" "$root/setup.sh" \
         "$HOME/.local/share/applications/openthx.desktop" "$HOME/.local/bin/openthx-ctl" \
         "$HOME/.config/pipewire/client.conf.d/openthx-upmix.conf" \
         "$HOME/.config/pipewire/pipewire-pulse.conf.d/openthx-upmix.conf"; do
@@ -392,6 +508,7 @@ uninstall_all() {
 }
 
 case $action in
+    check) check_all ;;
     install) install_all ;;
     uninstall) uninstall_all ;;
 esac

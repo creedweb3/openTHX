@@ -51,7 +51,8 @@ What it does, in order:
    build the app.
 3. Offers to add you to the `realtime` group (the engine and the THX thread
    run SCHED_FIFO). Log out and in once afterwards.
-4. Builds the engine (`engine/linux/build.sh`) and installs it to
+4. Builds the engine (`engine/linux/build.sh`, skipped when no source is
+   newer than the last build) and installs it to
    `~/.local/opt/openthx/engine/openthx-engine`, the host to
    `~/.local/opt/openthx/openthx-thxhost.exe`.
 5. Wine prefix `~/.local/share/openthx/wine` (`wineboot -i`, no Mono/Gecko,
@@ -66,8 +67,9 @@ What it does, in order:
    built earlier; installs it to `~/.local/opt/openthx/app` and the launcher
    `~/.local/share/applications/openthx.desktop`.
 9. systemd user unit `openthx-engine.service`; offers to enable it (engine at
-   every login). If already enabled it is restarted with the new files.
-10. Rice: installs `~/.local/bin/openthx-ctl` and checks your Waybar,
+   every login). If already enabled it is restarted when files changed.
+10. Rice: installs `~/.local/bin/openthx-ctl` and the link
+    `~/.local/opt/openthx/setup.sh` (the app's check button runs it), checks your Waybar,
     Hyprland, mako and wallust configs for the openTHX entries. It does not
     edit them: it prints what is missing. The dotfiles repo (commit 50dcf02)
     has all of them and its `install.sh` links them.
@@ -80,6 +82,22 @@ Then open openTHX from the launcher (or SUPER+A for the rofi picker, the
 Waybar module for the playing app's mode) and pick your headphones on the
 OUT tab: Windows device names do not match PipeWire's, so the imported
 `output.txt` is kept only as `output.windows.txt`.
+
+## Check
+
+```bash
+packaging/linux/setup.sh --check
+```
+
+Prints one `✓` / `✗` line per requirement (wine and `[multilib]`, PipeWire,
+packages, the `realtime` group, the Wine prefix with the DLL, the installed
+engine and host, profiles, PipeWire drop-ins, the app, the unit,
+`openthx-ctl`, and the rice entries for the configs you have) and changes
+nothing; exit code 1 when something is missing. The app's **check setup
+(linux)** button in the audio tab's `[ system ]` box shows the same list and,
+after one confirm, runs `setup.sh install --yes` in a terminal (kitty, foot,
+alacritty, wezterm, konsole or xterm; `$TERMINAL` first) to fix only what is
+missing. Rice entries stay manual: setup prints the lines to add.
 
 ## Update
 
