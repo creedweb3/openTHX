@@ -446,3 +446,45 @@ machine with RT scheduling in M4.
 No change on Windows: `engine/build.cmd` only adds the host; the engine,
 `test_offline.exe` and `test_multi.exe` sources are untouched;
 `test_presets.exe` passes.
+
+## Result of milestone M6 (2026-10-16): app side done, needs the M3 engine and Arch to verify
+
+- `app/lib/engine.dart`: on Linux the app finds the engine at
+  `<root>/engine/openthx-engine` (install layout) or
+  `<root>/engine/linux/openthx-engine` (build tree, where the engine finds
+  `engine/openthx-thxhost.exe`), with root found by walking up from the app,
+  `OPENTHX_ROOT`, or `~/.local/opt/openthx`; `OPENTHX_ENGINE` overrides the
+  binary. It starts it with `--profiles profiles [--out <output.txt>]` (no
+  `--managed`, which the Linux engine rejects), `WINEPREFIX` defaulting to
+  `~/.local/share/openthx/wine` and `WINEDEBUG=-all`. When the systemd unit is
+  enabled the app runs `systemctl --user start openthx-engine.service`
+  instead of spawning, so there is never a second engine. After a lost
+  connection the Linux app always starts the engine again (it never
+  relaunches itself; starting the unit again is harmless). Same control
+  protocol on 127.0.0.1:47800.
+- STARTS AT LOGIN (the Windows Run-entry button) on Linux writes
+  `~/.config/systemd/user/openthx-engine.service` for the app's folder and
+  enables it; off disables it and leaves the running engine alone, as on
+  Windows. `packaging/linux/openthx-engine.service` is the same unit for
+  `~/.local/opt/openthx` (`After=pipewire.service`, `Restart=on-failure`).
+- `app/lib/main.dart`: Linux texts for the output line, the IN meter and
+  engine failures (PipeWire, Wine, `journalctl --user -u openthx-engine`);
+  REAL THX, restart THX and the 7.1 cable panel stay Windows only.
+- Snapshot import: `packaging/windows/export_for_linux.ps1` (run on Windows
+  with Razer THX installed) copies `profiles/` and writes the Razer snapshot to
+  `profiles/razer` with `openthx-engine --export-razer` (tested: 29 blobs, 27
+  apps). `packaging/linux/import_windows.sh <folder>` puts them into
+  `~/.local/opt/openthx/profiles` (old folder kept as `profiles.bak-<date>`,
+  `output.txt` renamed to `output.windows.txt` since Windows device names do
+  not match PipeWire's); the engine's default `--razer` is `profiles/razer`,
+  so IMPORT FROM RAZER THX reads it. Tested in Arch WSL2.
+- `packaging/linux/openthx.desktop`: launcher for `~/.local/opt/openthx/app`.
+- Windows unchanged: `flutter build windows` builds, `flutter test` passes,
+  the built app connects to the running engine without starting another.
+
+Not verified yet (no Flutter, clang, cmake or ninja in Arch WSL2; nothing
+installed): `flutter build linux`; the app starting and controlling the M3
+engine; the unit under a real `systemd --user` session with PipeWire; the
+engine reading the imported snapshot. Open for M7: the install layout
+(`engine/openthx-engine` needs `openthx-thxhost.exe` one folder up, at
+`<root>/openthx-thxhost.exe`, or an explicit `--thxhost`).

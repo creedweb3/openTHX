@@ -1,0 +1,23 @@
+# systemd user unit: starts openthx-engine at login (docs/LINUX_PORT.md
+# section 4). Paths assume the install folder ~/.local/opt/openthx; the app's
+# STARTS AT LOGIN button writes this same unit with its own folder.
+#
+#   cp openthx-engine.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now openthx-engine.service
+#   journalctl --user -u openthx-engine -f
+
+[Unit]
+Description=openTHX engine (THX Spatial Audio on PipeWire)
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+WorkingDirectory=%h/.local/opt/openthx
+Environment="WINEPREFIX=%h/.local/share/openthx/wine" "WINEDEBUG=-all"
+ExecStart=%h/.local/opt/openthx/engine/openthx-engine --profiles %h/.local/opt/openthx/profiles
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

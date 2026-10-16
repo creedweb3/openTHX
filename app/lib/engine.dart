@@ -181,7 +181,10 @@ class EngineClient extends ChangeNotifier {
       _attempts++;
       if (_attempts > 40) {
         connection = EngineConnection.failed;
-        error ??= 'The engine did not start. Check that VB-Cable and your headphones are connected.';
+        error ??= Platform.isWindows
+            ? 'The engine did not start. Check that VB-Cable and your headphones are connected.'
+            : 'The engine did not start. Check that PipeWire is running, Wine is set up and your headphones are connected '
+                '(log: journalctl --user -u $systemdUnit when it starts at login).';
         notifyListeners();
         return;
       }
@@ -195,27 +198,42 @@ class EngineClient extends ChangeNotifier {
     connection = EngineConnection.starting;
     // The engine exits when its audio devices go away (sleep, Bluetooth
     // reconnect, audio restart); start a fresh one. If it is still running,
-    // just reconnect without launching a second engine.
-    _attempts = _engineExited ? 0 : 1;
+    // just reconnect without launching a second engine. The Linux engine
+    // never relaunches itself, and starting the systemd unit again is
+    // harmless, so there it is always started afresh.
+    _attempts = _engineExited || Platform.isLinux ? 0 : 1;
     notifyListeners();
     _retry = Timer(const Duration(seconds: 1), _connect);
   }
 
   /// The engine lives in `root/engine` with profiles in `root/profiles`, where
   /// root is found by walking up from this executable (or OPENTHX_ROOT).
+  /// On Linux, when the systemd user unit is enabled, systemd starts it.
   Future<void> _launch() async {
     final root = _findRoot();
     if (root == null) {
       error = 'Could not find the openTHX engine next to the app.';
       return;
     }
-    final exe = Platform.isWindows ? 'engine\\openthx-engine.exe' : 'engine/openthx-engine';
+    if (Platform.isLinux && await startsWithWindows()) {
+      final r = await Process.run('systemctl', ['--user', 'start', systemdUnit]);
+      if (r.exitCode != 0) error = 'systemctl could not start $systemdUnit: ${r.stderr}'.trim();
+      return;
+    }
     try {
       final saved = File('$root${Platform.pathSeparator}profiles${Platform.pathSeparator}output.txt');
       final out = saved.existsSync() ? saved.readAsStringSync().trim() : '';
       _process = await Process.start(
-          '$root${Platform.pathSeparator}$exe', ['--profiles', 'profiles', '--managed', if (out.isNotEmpty) ...['--out', out]],
-          workingDirectory: root);
+          _engineExe(root),
+          [
+            '--profiles',
+            'profiles',
+            // The Linux engine does not take --managed (it never relaunches itself).
+            if (Platform.isWindows) '--managed',
+            if (out.isNotEmpty) ...['--out', out],
+          ],
+          workingDirectory: root,
+          environment: Platform.isWindows ? null : _wineEnvironment());
       _engineExited = false;
       _process!.stderr.transform(utf8.decoder).listen((t) => debugPrint('[engine] $t'));
       _process!.exitCode.then((_) => _engineExited = true);
@@ -232,12 +250,39 @@ class EngineClient extends ChangeNotifier {
     if (env != null) return env;
     var dir = File(Platform.resolvedExecutable).parent;
     for (var i = 0; i < 8; i++) {
-      final exe = Platform.isWindows ? 'openthx-engine.exe' : 'openthx-engine';
-      if (File('${dir.path}${Platform.pathSeparator}engine${Platform.pathSeparator}$exe').existsSync()) return dir.path;
+      if (_enginePath(dir.path) != null) return dir.path;
       dir = dir.parent;
+    }
+    // Linux install folder (docs/LINUX_PORT.md section 4).
+    final home = Platform.environment['HOME'];
+    if (Platform.isLinux && home != null && _enginePath('$home/.local/opt/openthx') != null) return '$home/.local/opt/openthx';
+    return null;
+  }
+
+  /// The engine executable under [root], or null. On Linux a build tree has
+  /// it in `engine/linux` (engine/linux/build.sh).
+  static String? _enginePath(String root) {
+    final candidates = Platform.isWindows
+        ? ['$root\\engine\\openthx-engine.exe']
+        : ['$root/engine/openthx-engine', '$root/engine/linux/openthx-engine'];
+    for (final exe in candidates) {
+      if (File(exe).existsSync()) return exe;
     }
     return null;
   }
+
+  /// The engine to start for [root]; on Linux OPENTHX_ENGINE overrides it.
+  static String _engineExe(String root) =>
+      (Platform.isLinux ? Platform.environment['OPENTHX_ENGINE'] : null) ??
+      _enginePath(root) ??
+      '$root${Platform.pathSeparator}engine${Platform.pathSeparator}openthx-engine${Platform.isWindows ? '.exe' : ''}';
+
+  /// Wine settings for the THX host (docs/LINUX_PORT.md section 3.6), unless
+  /// set already.
+  static Map<String, String> _wineEnvironment() => {
+        'WINEPREFIX': Platform.environment['WINEPREFIX'] ?? '${Platform.environment['HOME']}/.local/share/openthx/wine',
+        'WINEDEBUG': Platform.environment['WINEDEBUG'] ?? '-all',
+      };
 
   void _send(Map<String, Object> msg) => _socket?.write('${jsonEncode(msg)}\n');
 
@@ -312,9 +357,22 @@ class EngineClient extends ChangeNotifier {
 
   static const _runKey = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
 
-  /// Whether the engine starts at logon (a per-user Run entry), so openTHX
-  /// keeps processing without its window, as Razer's service does.
+  /// Linux: the systemd user unit that starts the engine at login
+  /// (packaging/linux/openthx-engine.service).
+  static const systemdUnit = 'openthx-engine.service';
+
+  /// Whether the engine starts at logon (a per-user Run entry on Windows, an
+  /// enabled systemd user unit on Linux), so openTHX keeps processing without
+  /// its window, as Razer's service does.
   Future<bool> startsWithWindows() async {
+    if (Platform.isLinux) {
+      try {
+        final r = await Process.run('systemctl', ['--user', 'is-enabled', systemdUnit]);
+        return r.exitCode == 0;
+      } on ProcessException {
+        return false;
+      }
+    }
     if (!Platform.isWindows) return false;
     final r = await Process.run('reg', ['query', _runKey, '/v', 'openTHX']);
     return r.exitCode == 0;
@@ -322,6 +380,7 @@ class EngineClient extends ChangeNotifier {
 
   Future<void> setStartWithWindows(bool on) async {
     final root = _findRoot();
+    if (Platform.isLinux && root != null) return _setSystemdUnit(root, on);
     if (!Platform.isWindows || root == null) return;
     if (on) {
       final engine = '$root\\engine\\openthx-engine.exe';
@@ -330,6 +389,37 @@ class EngineClient extends ChangeNotifier {
     } else {
       await Process.run('reg', ['delete', _runKey, '/v', 'openTHX', '/f']);
     }
+  }
+
+  /// Writes ~/.config/systemd/user/openthx-engine.service for this install
+  /// (packaging/linux/openthx-engine.service with this root's paths) and
+  /// enables it, or disables it. As with the Windows Run entry, the engine
+  /// running now is left alone.
+  Future<void> _setSystemdUnit(String root, bool on) async {
+    if (!on) {
+      await Process.run('systemctl', ['--user', 'disable', systemdUnit]);
+      return;
+    }
+    final wine = _wineEnvironment();
+    final dir = Directory('${Platform.environment['HOME']}/.config/systemd/user')..createSync(recursive: true);
+    File('${dir.path}/$systemdUnit').writeAsStringSync('''
+[Unit]
+Description=openTHX engine (THX Spatial Audio on PipeWire)
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+WorkingDirectory=$root
+Environment="WINEPREFIX=${wine['WINEPREFIX']}" "WINEDEBUG=${wine['WINEDEBUG']}"
+ExecStart="${_engineExe(root)}" --profiles "$root/profiles"
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+''');
+    await Process.run('systemctl', ['--user', 'daemon-reload']);
+    await Process.run('systemctl', ['--user', 'enable', systemdUnit]);
   }
 
   /// Set VB-Cable to 7.1 (8 channels, 24-bit, 7.1 speakers) with

@@ -545,6 +545,10 @@ class AudioPage extends StatelessWidget {
         ]),
         const SizedBox(height: 12),
         Text(switch (st.mode) {
+          // Linux: the engine's null sink "openTHX" takes the cable's place.
+          'bypass' when Platform.isLinux => "Default output: openTHX. Spatial off, as Razer's SPATIAL OFF.",
+          'openthx' when Platform.isLinux => 'Default output: openTHX. Apps go through openTHX.',
+          _ when Platform.isLinux => 'Default output is "${st.defaultOutput}", so openTHX is not processing. Pick one above.',
           'thx' => 'Windows output: Speakers (THX Spatial). Apps go through real THX.',
           'bypass' => "Windows output: CABLE Input. Spatial off, as Razer's SPATIAL OFF.",
           'openthx' => 'Windows output: CABLE Input. Apps go through openTHX.',
@@ -555,6 +559,12 @@ class AudioPage extends StatelessWidget {
           const Text('Switching changes Windows\' output device, like the sound flyout does.', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 16),
           RestartThxButton(engine: engine),
+          const SizedBox(height: 16),
+          StartWithWindows(engine: engine),
+        ],
+        if (Platform.isLinux) ...[
+          const SizedBox(height: 6),
+          const Text('Switching changes the default output, like the sound settings do.', style: TextStyle(fontSize: 13)),
           const SizedBox(height: 16),
           StartWithWindows(engine: engine),
         ],
@@ -597,16 +607,22 @@ class AudioPage extends StatelessWidget {
                 'Px7 volume ${(st.hpVolume * 100).round()}% (${st.hpVolumeDb.toStringAsFixed(1)} dB)',
                 style: const TextStyle(fontSize: 13),
               ),
-              const SizedBox(height: 4),
-              const Text('Switch OPENTHX / REAL THX and compare this number. 1 dB louder already sounds "better".',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              if (Platform.isWindows) ...[
+                const SizedBox(height: 4),
+                const Text('Switch OPENTHX / REAL THX and compare this number. 1 dB louder already sounds "better".',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              ],
             ]),
           ),
           const SizedBox(height: 14),
           if (st.mode == 'openthx' || st.mode == 'bypass') ...[
             LevelMeter(label: 'IN', value: st.inPeak),
             const SizedBox(height: 6),
-            const Text('Audio arriving on CABLE Input. Volume follows the Windows slider.', style: TextStyle(fontSize: 13)),
+            Text(
+                Platform.isLinux
+                    ? "Audio arriving on openTHX. Volume follows each app's slider."
+                    : 'Audio arriving on CABLE Input. Volume follows the Windows slider.',
+                style: const TextStyle(fontSize: 13)),
             if (st.appName.isNotEmpty) ...[
               const SizedBox(height: 6),
               Text('${st.appName} volume ${(st.appVolume * 100).round()}%: applied after THX, like real THX.',
@@ -1461,7 +1477,8 @@ class AppsPage extends StatelessWidget {
   }
 }
 
-/// Start the engine at logon, so openTHX processes audio without its window.
+/// Start the engine at logon, so openTHX processes audio without its window
+/// (a Run entry on Windows, a systemd user unit on Linux).
 class StartWithWindows extends StatefulWidget {
   const StartWithWindows({super.key, required this.engine});
 
@@ -1485,9 +1502,9 @@ class _StartWithWindowsState extends State<StartWithWindows> {
   @override
   Widget build(BuildContext context) {
     return BrutalButton(
-      label: on == true ? 'STARTS WITH WINDOWS: ON' : 'STARTS WITH WINDOWS: OFF',
+      label: '${Platform.isLinux ? 'STARTS AT LOGIN' : 'STARTS WITH WINDOWS'}: ${on == true ? 'ON' : 'OFF'}',
       color: on == true ? Palette.mint : Palette.white,
-      semanticLabel: 'Start openTHX with Windows',
+      semanticLabel: Platform.isLinux ? 'Start openTHX at login' : 'Start openTHX with Windows',
       onPressed: on == null
           ? null
           : () async {
