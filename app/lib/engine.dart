@@ -193,7 +193,7 @@ class EngineClient extends ChangeNotifier {
   }
 
   void _lost() {
-    if (restartingThx) return; // restartThx() reconnects itself
+    if (restartingThx || _quitting) return; // restartThx() reconnects itself
     _socket = null;
     connection = EngineConnection.starting;
     // The engine exits when its audio devices go away (sleep, Bluetooth
@@ -466,6 +466,20 @@ WantedBy=default.target
   /// 'openthx' or 'bypass' make CABLE Input Windows' output; 'thx' (Windows
   /// only) makes it Speakers (THX Spatial), so apps go through real THX.
   void setMode(String mode) => _send({'cmd': 'set_mode', 'mode': mode});
+
+  bool _quitting = false;
+
+  /// Stop the engine, so audio is no longer processed (the app quits next).
+  Future<void> quitEngine() async {
+    _quitting = true;
+    _retry?.cancel();
+    _send({'cmd': 'quit'});
+    try {
+      await _socket?.flush();
+    } on SocketException {
+      // already gone
+    }
+  }
 
   @override
   void dispose() {

@@ -10,7 +10,25 @@ import 'eq_profiles.dart';
 import 'rice.dart';
 import 'settings.dart';
 
-void main() => runApp(const OpenThxApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Windows 11 draws acrylic behind the window (runner); the app then paints
+  // its background translucent, so the desktop shows through blurred.
+  runApp(OpenThxApp(translucent: Platform.isWindows && await _hasBackdrop()));
+}
+
+/// Asks the runner whether acrylic is on. Dart can start before the runner
+/// has registered its channel, so retry briefly before giving up.
+Future<bool> _hasBackdrop() async {
+  for (var i = 0; i < 40; i++) {
+    try {
+      return await _windowChannel.invokeMethod<bool>('backdrop') ?? false;
+    } on MissingPluginException {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  }
+  return false;
+}
 
 // ---- Hyprland rice look: wallust colours, square boxes, mono, lowercase ---------------
 
@@ -26,7 +44,10 @@ class Rice extends InheritedNotifier<RiceTheme> {
 }
 
 class OpenThxApp extends StatefulWidget {
-  const OpenThxApp({super.key});
+  const OpenThxApp({super.key, this.translucent = false});
+
+  /// The window has a blurred backdrop: paint the background at 0.88 alpha.
+  final bool translucent;
 
   @override
   State<OpenThxApp> createState() => _OpenThxAppState();
@@ -56,7 +77,7 @@ class _OpenThxAppState extends State<OpenThxApp> {
               brightness: Brightness.dark,
               fontFamily: _fontFamily,
               fontFamilyFallback: _fontFallback,
-              scaffoldBackgroundColor: p.win,
+              scaffoldBackgroundColor: widget.translucent ? p.win.withValues(alpha: 0.88) : p.win,
               colorScheme: ColorScheme.dark(primary: p.accent, onPrimary: p.bg, surface: p.win, onSurface: p.fg, error: p.warn),
               textTheme: TextTheme(bodyMedium: TextStyle(color: p.fg, fontSize: 13)),
               textSelectionTheme: TextSelectionThemeData(cursorColor: p.accent, selectionColor: p.line),
@@ -518,6 +539,12 @@ class _ShellState extends State<Shell> {
     super.initState();
     engine.addListener(_onEngine);
     engine.start();
+    // The tray menu's "quit" (Windows runner).
+    if (Platform.isWindows) {
+      _windowChannel.setMethodCallHandler((call) async {
+        if (call.method == 'quit') await quitOpenThx(engine);
+      });
+    }
   }
 
   void _onEngine() {
@@ -669,6 +696,16 @@ const _windowChannel = MethodChannel('openthx/window');
 
 void _window(String method) => _windowChannel.invokeMethod<void>(method);
 
+/// Stop the engine and close the app: audio is no longer processed.
+Future<void> quitOpenThx(EngineClient engine) async {
+  await engine.quitEngine();
+  if (Platform.isWindows) {
+    await _windowChannel.invokeMethod<void>('exit'); // also removes the tray icon
+  } else {
+    exit(0);
+  }
+}
+
 /// Two columns that stack on narrow windows.
 class Columns extends StatelessWidget {
   const Columns({super.key, required this.left, required this.right, this.leftWidth, this.leftFlex = 1, this.rightFlex = 1});
@@ -750,8 +787,6 @@ class _AudioPageState extends State<AudioPage> {
           const SizedBox(height: 6),
           Align(alignment: Alignment.centerLeft, child: RiceButton(label: 'set up 7.1', onPressed: () => engine.setUpCable71())),
         ],
-        const SizedBox(height: 8),
-        const Note('thx spatial: 8 virtual speakers · game profile: tuned per game · stereo: no processing'),
       ]),
     );
 
@@ -851,7 +886,9 @@ class _AudioPageState extends State<AudioPage> {
       title: 'system',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _row(context, Platform.isLinux ? 'start with login' : 'start with windows', StartWithWindows(engine: engine)),
-        _row(context, 'import razer thx settings', RiceButton(label: 'import', onPressed: engine.importRazer), last: !Platform.isWindows),
+        _row(context, 'import razer thx settings', RiceButton(label: 'import', onPressed: engine.importRazer)),
+        _row(context, 'quit openthx (stops audio processing)', RiceButton(label: 'quit', onPressed: () => quitOpenThx(engine)),
+            last: !Platform.isWindows),
         if (Platform.isWindows) ...[const SizedBox(height: 8), RestartThxButton(engine: engine)],
       ]),
     );
@@ -876,7 +913,6 @@ class _DevicePanel extends StatelessWidget {
       padding: const EdgeInsets.all(6),
       decoration: BoxDecoration(color: p.win, border: Border.all(color: p.accent, width: 2)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Padding(padding: const EdgeInsets.fromLTRB(4, 2, 4, 6), child: Text('[ output device ]', style: TextStyle(fontSize: 11, color: p.accent))),
         for (final o in st.outputs)
           _PanelRow(
             name: o.toLowerCase(),

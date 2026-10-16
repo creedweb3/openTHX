@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <commctrl.h>
+#include <shellapi.h>
 #include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
 #include <windowsx.h>
@@ -8,6 +9,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "resource.h"
 
 namespace {
 
@@ -15,6 +17,25 @@ namespace {
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
 constexpr DWORD kDwmCornersSquare = 1;  // DWMWCP_DONOTROUND
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+constexpr COLORREF kDwmColorNone = 0xFFFFFFFE;  // DWMWA_COLOR_NONE
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+#ifndef DWMWA_SYSTEMBACKDROP_TYPE
+#define DWMWA_SYSTEMBACKDROP_TYPE 38
+#endif
+constexpr DWORD kDwmBackdropAcrylic = 3;  // DWMSBT_TRANSIENTWINDOW
+
+// Tray icon callback and menu commands.
+constexpr UINT kTrayMessage = WM_APP + 1;
+constexpr UINT kTrayId = 1;
+constexpr UINT kMenuShow = 1, kMenuQuit = 2;
+
+// Explorer restarted (the taskbar was recreated): add the tray icon again.
+const UINT kTaskbarCreated = RegisterWindowMessage(L"TaskbarCreated");
 
 // Width of the resize band along the window edges, in logical pixels.
 constexpr int kResizeBand = 6;
@@ -78,11 +99,27 @@ bool FlutterWindow::OnCreate() {
   HWND window = GetHandle();
   DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE,
                         &kDwmCornersSquare, sizeof(kDwmCornersSquare));
+  // Windows 11 draws a 1px grey border over the app's accent one; drop it.
+  DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &kDwmColorNone,
+                        sizeof(kDwmColorNone));
   SetWindowPos(window, nullptr, 0, 0, 0, 0,
                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                    SWP_NOACTIVATE);
   SetWindowSubclass(flutter_controller_->view()->GetNativeWindow(),
                     ViewSubclass, 1, 0);
+
+  // Blur and tint like the rice: Windows 11's acrylic behind the whole
+  // window, seen through the app's translucent background. Older Windows
+  // refuses the attribute and the app stays opaque (it asks "backdrop").
+  BOOL dark = TRUE;
+  DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+  if (SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE,
+                                      &kDwmBackdropAcrylic,
+                                      sizeof(kDwmBackdropAcrylic)))) {
+    const MARGINS glass = {-1, -1, -1, -1};
+    backdrop_ = SUCCEEDED(DwmExtendFrameIntoClientArea(window, &glass));
+  }
+  AddTrayIcon();
 
   window_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -106,9 +143,14 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "minimize") {
           ShowWindow(hwnd, SW_MINIMIZE);
         } else if (method == "hide") {
-          // The window goes away; the app and the engine keep running.
-          // Starting openTHX again shows it (main.cpp).
+          // To the tray; the app and the engine keep running. The tray icon
+          // or starting openTHX again (main.cpp) shows it.
           ShowWindow(hwnd, SW_HIDE);
+        } else if (method == "backdrop") {
+          result->Success(flutter::EncodableValue(backdrop_));
+          return;
+        } else if (method == "exit") {
+          PostMessage(hwnd, WM_CLOSE, 0, 0);
         } else {
           result->NotImplemented();
           return;
@@ -129,6 +171,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  RemoveTrayIcon();
   window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -166,6 +209,39 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
           EdgeHit(hwnd, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
       return edge != HTNOWHERE ? edge : HTCLIENT;
     }
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+      // The rice is always dark: keep the dark acrylic whatever the
+      // Windows theme (Win32Window would follow the system setting).
+      return 0;
+    case kTrayMessage:
+      switch (LOWORD(lparam)) {
+        case WM_LBUTTONUP:
+          ShowFromTray();
+          return 0;
+        case WM_RBUTTONUP:
+        case WM_CONTEXTMENU:
+          TrayMenu();
+          return 0;
+      }
+      return 0;
+    case WM_COMMAND:
+      if (LOWORD(wparam) == kMenuShow) {
+        ShowFromTray();
+        return 0;
+      }
+      if (LOWORD(wparam) == kMenuQuit) {
+        // Dart stops the engine, then calls "exit".
+        if (window_channel_) {
+          window_channel_->InvokeMethod("quit", nullptr);
+        }
+        return 0;
+      }
+      break;
+  }
+  if (message == kTaskbarCreated) {
+    tray_added_ = false;
+    AddTrayIcon();
+    return 0;
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
@@ -185,4 +261,50 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+}
+
+void FlutterWindow::AddTrayIcon() {
+  if (tray_added_) {
+    return;
+  }
+  NOTIFYICONDATA data{};
+  data.cbSize = sizeof(data);
+  data.hWnd = GetHandle();
+  data.uID = kTrayId;
+  data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  data.uCallbackMessage = kTrayMessage;
+  data.hIcon = LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON));
+  wcscpy_s(data.szTip, L"openthx");
+  tray_added_ = Shell_NotifyIcon(NIM_ADD, &data);
+}
+
+void FlutterWindow::RemoveTrayIcon() {
+  if (!tray_added_) {
+    return;
+  }
+  NOTIFYICONDATA data{};
+  data.cbSize = sizeof(data);
+  data.hWnd = GetHandle();
+  data.uID = kTrayId;
+  Shell_NotifyIcon(NIM_DELETE, &data);
+  tray_added_ = false;
+}
+
+void FlutterWindow::ShowFromTray() {
+  HWND hwnd = GetHandle();
+  ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  SetForegroundWindow(hwnd);
+}
+
+void FlutterWindow::TrayMenu() {
+  HWND hwnd = GetHandle();
+  HMENU menu = CreatePopupMenu();
+  AppendMenu(menu, MF_STRING, kMenuShow, L"show");
+  AppendMenu(menu, MF_STRING, kMenuQuit, L"quit");
+  POINT pt;
+  GetCursorPos(&pt);
+  // Needed for the menu to close when clicking elsewhere.
+  SetForegroundWindow(hwnd);
+  TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+  DestroyMenu(menu);
 }

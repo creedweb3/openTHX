@@ -34,6 +34,16 @@ class FlutterWindow : public Win32Window {
   // "openthx/window": drag, maximise, minimise and hide for the app's own
   // header, which replaces the native title bar.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
+
+  // Windows 11 acrylic behind the (translucent) Flutter view, if available.
+  bool backdrop_ = false;
+
+  // Tray icon: the header's close button hides the window to it.
+  void AddTrayIcon();
+  void RemoveTrayIcon();
+  void ShowFromTray();
+  void TrayMenu();
+  bool tray_added_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
