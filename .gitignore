@@ -15,13 +15,8 @@ captures/
 *.err
 host/as_*/
 
-# Razer/THX material: settings blobs, presets, web app code, traces and the
-# extracted schema stay local (personal use only, never redistribute).
-*.pb
+# Razer/THX material is kept in this private repo (personal use only, never
+# redistribute). Left out: the profiles backup and scratch blobs from host tests.
+profiles.bak/
+host/*.pb
 *.etl
-profiles/
-research/presets/
-research/sophie_app/
-research/traces/
-research/thx_game_profiles.json
-research/hp_22AD.proto

@@ -1,0 +1,1666 @@
+<Events>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Guid="{9e814aad-3204-11d2-9a82-006008a86939}" />
+		<EventID>0</EventID>
+		<Version>2</Version>
+		<Level>0</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.170094800+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22400" ThreadID="14576" ProcessorID="0" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="BufferSize">    8192</Data>
+		<Data Name="Version">83951626</Data>
+		<Data Name="ProviderVersion">   26300</Data>
+		<Data Name="NumberOfProcessors">      16</Data>
+		<Data Name="EndTime">134364942491754248</Data>
+		<Data Name="TimerResolution">  156250</Data>
+		<Data Name="MaxFileSize">       0</Data>
+		<Data Name="LogFileMode">0x0</Data>
+		<Data Name="BuffersWritten">      10</Data>
+		<Data Name="StartBuffers">       1</Data>
+		<Data Name="PointerSize">       8</Data>
+		<Data Name="EventsLost">       0</Data>
+		<Data Name="CPUSpeed">    3793</Data>
+		<Data Name="LoggerName">0xA</Data>
+		<Data Name="LogFileName">0x7</Data>
+		<Data Name="BootTime">134364766465000000</Data>
+		<Data Name="PerfFreq">10000000</Data>
+		<Data Name="StartTime">134364942421700948</Data>
+		<Data Name="ReservedFlags">0x1</Data>
+		<Data Name="BuffersLost">       0</Data>
+		<Data Name="SessionNameString">openthx_apo</Data>
+		<Data Name="LogFileNameString">C:\Users\<user>\Documents\THX-spatial app REA\research\traces\thx_real.etl</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Opcode>Header</Opcode>
+		<Provider>MSNT_SystemTrace</Provider>
+		<EventName xmlns="http://schemas.microsoft.com/win/2004/08/events/trace">EventTrace</EventName>
+	</RenderingInfo>
+	<ExtendedTracingInfo xmlns="http://schemas.microsoft.com/win/2004/08/events/trace">
+		<EventGuid>{68fdd900-4a3e-11d1-84f4-0000f80464e3}</EventGuid>
+	</ExtendedTracingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Guid="{9e814aad-3204-11d2-9a82-006008a86939}" />
+		<EventID>0</EventID>
+		<Version>2</Version>
+		<Level>0</Level>
+		<Task>0</Task>
+		<Opcode>80</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.170094800+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22400" ThreadID="14576" ProcessorID="0" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<ProcessingErrorData>
+		<ErrorCode>15005</ErrorCode>
+		<DataItemName />
+		<EventPayload>000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</EventPayload>
+	</ProcessingErrorData>
+	<RenderingInfo Culture="en-GB">
+		<Opcode>PartitionInfoExtensionV2</Opcode>
+		<Provider>MSNT_SystemTrace</Provider>
+		<EventName xmlns="http://schemas.microsoft.com/win/2004/08/events/trace">EventTrace</EventName>
+	</RenderingInfo>
+	<ExtendedTracingInfo xmlns="http://schemas.microsoft.com/win/2004/08/events/trace">
+		<EventGuid>{68fdd900-4a3e-11d1-84f4-0000f80464e3}</EventGuid>
+	</ExtendedTracingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788209000+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: initializing
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788226000+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: Audio processing mode = DEFAULT
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788227200+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: initialize, discovery only = FALSE
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788241500+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: initialize done, status = 0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788246100+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788257900+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported fFramesPerSecond=48000.000000, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788259000+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported dwSamplesPerFrame=2, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788259900+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported dwChannelMask=3, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788261500+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported fFramesPerSecond=48000.000000, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788262400+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported dwSamplesPerFrame=2, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788263300+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported dwChannelMask=3, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.788264100+00:59" />
+		<Correlation ActivityID="{7c839cb3-fd87-4431-9e9e-141cdd11ecb2}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="9" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported completed hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794496400+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: LockForProcess
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794502600+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: input channels = 2, input sample rate = 0.000000
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794509600+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: output channels = 48000, output sample rate = 0.000000
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794542200+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: created parameter thread
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794978400+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: LockForProcess
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794979800+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsOutputFormatSupported
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794980800+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsOutputFormatSupported completed
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794987200+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsOutputFormatSupported: supported fFramesPerSecond=48000.000000, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794988100+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsOutputFormatSupported: supported dwSamplesPerFrame=2, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794988900+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsOutputFormatSupported: supported dwChannelMask=3, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794989800+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794991400+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported fFramesPerSecond=48000.000000, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794992100+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported dwSamplesPerFrame=2, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794992800+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported dwChannelMask=3, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794993800+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported fFramesPerSecond=48000.000000, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794994500+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported dwSamplesPerFrame=2, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794995200+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported: supported dwChannelMask=3, hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.794995900+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: IsInputFormatSupported completed hr=0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.795045000+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: CreateThread succeeded!
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.795081200+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="26300" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: ThreadProc started
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.795092100+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="26300" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: Needs polling = 0
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.795544100+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="8" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: InitVirtualClient
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.795986400+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="15" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: device state = 1
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.796589500+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="8" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: closest format: channels = 2, sample rate = 44100, bits per sample = 32, mask = 1302800096
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.798345000+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: got APO ID, 
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.798370900+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="26300" ProcessorID="15" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: Starting parameter notification loop
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800207100+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: Headphone renderer, create SUCCESS (count = 1): blocksize = 480, samplerate = 48000.000000, num input channels = 2, num output channels = 2
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800211200+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected PRE-PROCESSOR parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800212700+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: disabling channel upmixing
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800215300+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected ENVIRONMENT parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800258800+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected POST-PROCESSOR parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800280300+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected DEVICE parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800304500+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: channel gains = 0.000000,0.000000,4.000000,0.000000,0.000000,0.000000,0.000000,0.000000,
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800324700+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: channel positions = (-30,0,0.530000), (30,0,0.530000), (0,0,0.350000), (0,0,0.530000), (-90,0,0.530000), (90,0,0.530000), (-120,0,0.530000), (120,0,0.530000), 
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.800344100+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="21472" ProcessorID="6" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: did update COMM parameters
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.806300700+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="7" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: got render interface
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.899516700+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="26300" ProcessorID="2" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: found stream process, sending stream information, ch=2
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.901996000+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected PRE-PROCESSOR parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.901997600+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: disabling channel upmixing
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.902012600+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected ENVIRONMENT parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.902046900+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected CHANNEL parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.902057400+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected POST-PROCESSOR parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.902098200+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: detected DEVICE parameters change
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.902117400+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: channel gains = 0.000000,0.000000,8.000000,0.000000,0.000000,0.000000,0.000000,0.000000,
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.902134700+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: channel positions = (-30,0,0.530000), (30,0,0.530000), (0,0,0.350000), (0,0,0.530000), (-90,0,0.530000), (90,0,0.530000), (-120,0,0.530000), (120,0,0.530000), 
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.902147800+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="18528" ProcessorID="10" KernelTime="15" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: did update COMM parameters
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.958530800+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: started client
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:42.958594900+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="14" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: done with InitVirtAudClient, active = 1
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.101498400+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="26252" ProcessorID="1" KernelTime="45" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: UnlockForProcess
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.101512300+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="26300" ProcessorID="8" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: SFX thread terminating
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.101514100+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="26300" ProcessorID="8" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: Exiting parameter thread
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.102013200+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="26252" ProcessorID="1" KernelTime="45" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: Headphone Renderer, Destroyed (count = 0)
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.102727000+00:59" />
+		<Correlation ActivityID="{76c2c48f-99bb-497e-b63d-ac69c08ea55e}" />
+		<Execution ProcessID="22560" ThreadID="26252" ProcessorID="14" KernelTime="45" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: UnlockForProcess
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.102739300+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="10" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: playing remaining render buffer
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.102743100+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="10" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX parameter thread terminating...
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.102744100+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="10" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: StopVirtAudClient
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="DysonicsTraceLoggingProvider" Guid="{094b0643-10f9-44bc-8526-856d1dd7b670}" />
+		<EventID>55</EventID>
+		<Version>0</Version>
+		<Level>5</Level>
+		<Task>0</Task>
+		<Opcode>0</Opcode>
+		<Keywords>0x0</Keywords>
+		<TimeCreated SystemTime="2026-10-15T00:30:48.121340700+00:59" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="22560" ThreadID="23640" ProcessorID="8" KernelTime="0" UserTime="0" />
+		<Channel />
+		<Computer />
+	</System>
+	<EventData>
+		<Data Name="message">THXHPAPO: MFX: done with StopVirtAudClient
+</Data>
+	</EventData>
+	<RenderingInfo Culture="en-GB">
+		<Task>DysHPAPOEvent</Task>
+	</RenderingInfo>
+</Event>
+</Events>

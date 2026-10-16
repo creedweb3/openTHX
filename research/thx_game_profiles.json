@@ -1,0 +1,414 @@
+{
+  "Apex Legends": {
+    "exes": [
+      "Apex.exe",
+      "r5apex.exe"
+    ],
+    "COM": "APEX_COM",
+    "IMM": "APEX_IMM"
+  },
+  "Sekiro Shadows Die Twice": {
+    "exes": [
+      "sekiro.exe"
+    ],
+    "COM": null,
+    "IMM": "Sekiro_IMM"
+  },
+  "RESIDENT EVIL 2 / BIOHAZARD RE:2": {
+    "exes": [
+      "re2.exe"
+    ],
+    "COM": null,
+    "IMM": "ResidentEvil_IMM"
+  },
+  "Metro Exodus": {
+    "exes": [
+      "MetroExodus.exe",
+      "Benchmark.exe"
+    ],
+    "COM": null,
+    "IMM": "MetroExo_IMM"
+  },
+  "Tom Clancy\\u2019s The Division 2": {
+    "exes": [
+      "TheDivision2.exe"
+    ],
+    "COM": "TheDivision2_COM",
+    "IMM": "TheDivision2_IMM"
+  },
+  "Call of Duty 4: Modern Warfare": {
+    "exes": [
+      "iw3sp.exe",
+      "iw3mp.exe",
+      "ModernWarfare.exe",
+      "Modern Warfare Launcher.exe"
+    ],
+    "COM": "CallOfDuty_Warzone_COM",
+    "IMM": "CallOfDuty_Warzone_IMM"
+  },
+  "Call of Duty: Black Ops (ROW)": {
+    "exes": [
+      "BlackOps4.exe"
+    ],
+    "COM": "CallOfDuty_BlackOps4_COM",
+    "IMM": "CallOfDuty_BlackOps4_IMM"
+  },
+  "DOOM Eternal": {
+    "exes": [
+      "DOOMEternalx64vk.exe"
+    ],
+    "COM": null,
+    "IMM": "DOOM_IMM"
+  },
+  "Tom Clancy's Rainbow Six Siege": {
+    "exes": [
+      "RainbowSix.exe",
+      "RainbowSix_BE.exe",
+      "RainbowSix_Vulkan.exe"
+    ],
+    "COM": "Rainbow6_COM",
+    "IMM": "Rainbow6_IMM"
+  },
+  "Red Dead Redemption 2": {
+    "exes": [
+      "RDR2.exe",
+      "PlayRDR2.exe"
+    ],
+    "COM": null,
+    "IMM": "RedDeadRedemption_IMM"
+  },
+  "Destiny 2": {
+    "exes": [
+      "destiny2.exe"
+    ],
+    "COM": "Destiny2_COM",
+    "IMM": "Destiny2_IMM"
+  },
+  "FINAL FANTASY XIV Online Starter Edition": {
+    "exes": [
+      "ffxiv_dx11.exe",
+      "ffxiv.exe"
+    ],
+    "COM": null,
+    "IMM": "FinalFantasyXIV_IMM"
+  },
+  "Monster Hunter: World": {
+    "exes": [
+      "MonsterHunterWorld.exe"
+    ],
+    "COM": "MonsterHunterWorld_COM",
+    "IMM": "MonsterHunterWorld_IMM"
+  },
+  "Battlefield I": {
+    "exes": [
+      "bf1.exe",
+      "bf1Trial.exe"
+    ],
+    "COM": "Battlefield_COM",
+    "IMM": "Battlefield_IMM"
+  },
+  "Half Life: Alyx": {
+    "exes": [
+      "hlvr.exe"
+    ],
+    "COM": null,
+    "IMM": "HalfLife_IMM"
+  },
+  "Counter Strike - Global Offensive": {
+    "exes": [
+      "csgo.exe"
+    ],
+    "COM": "CSGO_COM",
+    "IMM": "CSGO_IMM"
+  },
+  "Valorant": {
+    "exes": [
+      "VALORANT-Win64-Shipping.exe"
+    ],
+    "COM": "Valorant_COM",
+    "IMM": null
+  },
+  "Outer Worlds": {
+    "exes": [
+      "TheOuterWorlds.exe",
+      "IndianaEpicGameStore-Win64-Shipping.exe"
+    ],
+    "COM": null,
+    "IMM": "TheOuterWorlds2_IMM"
+  },
+  "Avengers": {
+    "exes": [
+      "avengers.exe"
+    ],
+    "COM": null,
+    "IMM": "Avengers_IMM"
+  },
+  "Battlefield V": {
+    "exes": [
+      "bfv.exe",
+      "bfvTrial.exe"
+    ],
+    "COM": "Battlefield_COM",
+    "IMM": "Battlefield_IMM"
+  },
+  "World of Tanks": {
+    "exes": [
+      "WorldOfTanks.exe"
+    ],
+    "COM": "WorldOfTanks_COM",
+    "IMM": "WorldOfTanks_IMM"
+  },
+  "World of Tanks Blitz": {
+    "exes": [
+      "wotblitz.exe"
+    ],
+    "COM": "WorldOfTanks_COM",
+    "IMM": "WorldOfTanks_IMM"
+  },
+  "World of Warcraft:Subscription": {
+    "exes": [
+      "Wow.exe"
+    ],
+    "COM": null,
+    "IMM": "WOWSub_IMM"
+  },
+  "CrossFire HD China": {
+    "exes": [
+      "crossfire.exe",
+      "CFHD-TheTenthZone.exe",
+      "CFHD-The10thZone.exe"
+    ],
+    "COM": "CrossFireHDChina_COM",
+    "IMM": null
+  },
+  "Microsoft Flight Simulator": {
+    "exes": [
+      "FlightSimulator.exe"
+    ],
+    "COM": null,
+    "IMM": "FlightSimulator_IMM"
+  },
+  "PUBG": {
+    "exes": [
+      "Pubg.exe",
+      "TslGame.exe"
+    ],
+    "COM": "PUBG_COM",
+    "IMM": "PUBG_IMM"
+  },
+  "Hyper Scape": {
+    "exes": [
+      "Hyperscape.exe",
+      "HyperScape_BE.exe"
+    ],
+    "COM": "HyperScape_COM",
+    "IMM": "HyperScape_IMM"
+  },
+  "Cyberpunk 2077": {
+    "exes": [
+      "Cyberpunk2077.exe"
+    ],
+    "COM": null,
+    "IMM": "Cyberpunk2077_IMM"
+  },
+  "Assassin\\u2019s Creed Valhalla": {
+    "exes": [
+      "ACValhalla.exe",
+      "ACValhalla_Plus.exe"
+    ],
+    "COM": null,
+    "IMM": "ACValhalla_IMM"
+  },
+  "Genshin Impact": {
+    "exes": [
+      "GenshinImpact.exe"
+    ],
+    "COM": null,
+    "IMM": "GenshinImpact_IMM"
+  },
+  "RUST": {
+    "exes": [
+      "RustClient.exe"
+    ],
+    "COM": null,
+    "IMM": "Rust_IMM"
+  },
+  "Valheim": {
+    "exes": [
+      "valheim.exe"
+    ],
+    "COM": null,
+    "IMM": "Valheim_IMM"
+  },
+  "Warframe": {
+    "exes": [
+      "Warframe.x64.exe"
+    ],
+    "COM": "Warframe_COM",
+    "IMM": null
+  },
+  "Path of Exile": {
+    "exes": [
+      "PathOfExile_x64Steam.exe"
+    ],
+    "COM": null,
+    "IMM": "PathOfExile_IMM"
+  },
+  "Escape from Tarkov": {
+    "exes": [
+      "EscapeFromTarkov.exe",
+      "EscapeFromTarkov_BE.exe"
+    ],
+    "COM": "EscapeFromTarkov_COM",
+    "IMM": null
+  },
+  "Roblox - Jailbreak app": {
+    "exes": [
+      "RobloxPlayerBeta.exe",
+      "RobloxPlayerLauncher.exe"
+    ],
+    "COM": null,
+    "IMM": "Roblox_IMM"
+  },
+  "Outriders": {
+    "exes": [
+      "OUTRIDERS-Win64-Shipping.exe"
+    ],
+    "COM": null,
+    "IMM": "OutRiders_IMM"
+  },
+  "GTA V": {
+    "exes": [
+      "GTA5.exe"
+    ],
+    "COM": null,
+    "IMM": "GTA5_IMM"
+  },
+  "MechWarrior 5: Mercenaries": {
+    "exes": [
+      "MechWarrior-Win64-Shipping.exe"
+    ],
+    "COM": null,
+    "IMM": "MechWarrior5_IMM"
+  },
+  "Crowfall": {
+    "exes": [
+      "CrowfallClient.exe"
+    ],
+    "COM": null,
+    "IMM": "Crowfall_IMM"
+  },
+  "Knockout City": {
+    "exes": [
+      "KnockoutCity.exe"
+    ],
+    "COM": "KnockoutCity_COM",
+    "IMM": null
+  },
+  "Subnautica: Below Zero": {
+    "exes": [
+      "SubnauticaZero.exe"
+    ],
+    "COM": null,
+    "IMM": "SubnauticaZero_IMM"
+  },
+  "Sniper Ghost Warrior Contracts 2": {
+    "exes": [
+      "SGWContracts2.exe"
+    ],
+    "COM": null,
+    "IMM": "SGWContracts2_IMM"
+  },
+  "Chernobylite": {
+    "exes": [
+      "ChernobylGame-Win64-Shipping.exe"
+    ],
+    "COM": null,
+    "IMM": "Chernobylite_IMM"
+  },
+  "Back 4 Blood": {
+    "exes": [
+      "Back4Blood.exe"
+    ],
+    "COM": "back4blood_COM",
+    "IMM": "back4blood_IMM"
+  },
+  "Far Cry 6": {
+    "exes": [
+      "FarCry6.exe"
+    ],
+    "COM": null,
+    "IMM": "farCry6_IMM"
+  },
+  "Forza Horizon 5": {
+    "exes": [
+      "ForzaHorizon5.exe"
+    ],
+    "COM": null,
+    "IMM": "forzaHorizon5_IMM"
+  },
+  "Halo Infinite": {
+    "exes": [
+      "HaloInfinite.exe"
+    ],
+    "COM": "haloInfinite_COM",
+    "IMM": null
+  },
+  "Battlefield 2042": {
+    "exes": [
+      "BF2042.exe"
+    ],
+    "COM": "bf2024_COM",
+    "IMM": "bf2024_IMM"
+  },
+  "Ark: Survival Evolved": {
+    "exes": [
+      "ShooterGame.exe"
+    ],
+    "COM": null,
+    "IMM": "ARK_IMM"
+  },
+  "Dead by Daylight": {
+    "exes": [
+      "DeadByDaylight-Win64-Shipping.exe"
+    ],
+    "COM": "deadByDaylight_COM",
+    "IMM": null
+  },
+  "Dying Light 2": {
+    "exes": [
+      "DyingLightGame_x64_rwdi.exe"
+    ],
+    "COM": null,
+    "IMM": "dyingLight2_IMM"
+  },
+  "Yakuza: Like a Dragon": {
+    "exes": [
+      "YakuzaLikeADragon.exe",
+      "startup.exe"
+    ],
+    "COM": null,
+    "IMM": "yakuya_IMM"
+  },
+  "God of War": {
+    "exes": [
+      "GoW.exe"
+    ],
+    "COM": null,
+    "IMM": "godOfWar_IMM"
+  },
+  "Icarus": {
+    "exes": [
+      "Icarus-Win64-Shipping.exe"
+    ],
+    "COM": null,
+    "IMM": "icarus_IMM"
+  },
+  "Elden Ring": {
+    "exes": [
+      "eldenring.exe"
+    ],
+    "COM": null,
+    "IMM": "eldenRing_IMM"
+  }
+}

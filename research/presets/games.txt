@@ -1,0 +1,76 @@
+Apex.exe|Apex Legends|APEX_IMM|APEX_COM
+r5apex.exe|Apex Legends|APEX_IMM|APEX_COM
+sekiro.exe|Sekiro Shadows Die Twice|Sekiro_IMM|
+re2.exe|RESIDENT EVIL 2 / BIOHAZARD RE:2|ResidentEvil_IMM|
+MetroExodus.exe|Metro Exodus|MetroExo_IMM|
+Benchmark.exe|Metro Exodus|MetroExo_IMM|
+TheDivision2.exe|Tom Clancy\u2019s The Division 2|TheDivision2_IMM|TheDivision2_COM
+iw3sp.exe|Call of Duty 4: Modern Warfare|CallOfDuty_Warzone_IMM|CallOfDuty_Warzone_COM
+iw3mp.exe|Call of Duty 4: Modern Warfare|CallOfDuty_Warzone_IMM|CallOfDuty_Warzone_COM
+ModernWarfare.exe|Call of Duty 4: Modern Warfare|CallOfDuty_ModernWarfare_IMM|CallOfDuty_ModernWarfare_COM
+Modern Warfare Launcher.exe|Call of Duty 4: Modern Warfare|CallOfDuty_ModernWarfare_IMM|CallOfDuty_ModernWarfare_COM
+BlackOps4.exe|Call of Duty: Black Ops (ROW)|CallOfDuty_BlackOps4_IMM|CallOfDuty_BlackOps4_COM
+DOOMEternalx64vk.exe|DOOM Eternal|DOOM_IMM|
+RainbowSix.exe|Tom Clancy's Rainbow Six Siege|Rainbow6_IMM|Rainbow6_COM
+RainbowSix_BE.exe|Tom Clancy's Rainbow Six Siege|Rainbow6_IMM|Rainbow6_COM
+RainbowSix_Vulkan.exe|Tom Clancy's Rainbow Six Siege|Rainbow6_IMM|Rainbow6_COM
+RDR2.exe|Red Dead Redemption 2|RedDeadRedemption_IMM|
+PlayRDR2.exe|Red Dead Redemption 2|RedDeadRedemption_IMM|
+destiny2.exe|Destiny 2|Destiny2_IMM|Destiny2_COM
+ffxiv_dx11.exe|FINAL FANTASY XIV Online Starter Edition|FinalFantasyXIV_IMM|
+ffxiv.exe|FINAL FANTASY XIV Online Starter Edition|FinalFantasyXIV_IMM|
+MonsterHunterWorld.exe|Monster Hunter: World|MonsterHunterWorld_IMM|MonsterHunterWorld_COM
+bf1.exe|Battlefield I|Battlefield_IMM|Battlefield_COM
+bf1Trial.exe|Battlefield I|Battlefield_IMM|Battlefield_COM
+hlvr.exe|Half Life: Alyx|HalfLife_IMM|
+csgo.exe|Counter Strike - Global Offensive|CSGO_IMM|CSGO_COM
+VALORANT-Win64-Shipping.exe|Valorant||Valorant_COM
+TheOuterWorlds.exe|Outer Worlds|TheOuterWorlds2_IMM|
+IndianaEpicGameStore-Win64-Shipping.exe|Outer Worlds|TheOuterWorlds2_IMM|
+avengers.exe|Avengers|Avengers_IMM|
+bfv.exe|Battlefield V|Battlefield_IMM|Battlefield_COM
+bfvTrial.exe|Battlefield V|Battlefield_IMM|Battlefield_COM
+WorldOfTanks.exe|World of Tanks|WorldOfTanks_IMM|WorldOfTanks_COM
+wotblitz.exe|World of Tanks Blitz|WorldOfTanks_IMM|WorldOfTanks_COM
+Wow.exe|World of Warcraft:Subscription|WOWSub_IMM|
+crossfire.exe|CrossFire HD China||CrossFireHDChina_COM
+CFHD-TheTenthZone.exe|CrossFire HD China||CrossFireHDChina_COM
+CFHD-The10thZone.exe|CrossFire HD China||CrossFireHDChina_COM
+FlightSimulator.exe|Microsoft Flight Simulator|FlightSimulator_IMM|
+Pubg.exe|PUBG|PUBG_IMM|PUBG_COM
+TslGame.exe|PUBG|PUBG_IMM|PUBG_COM
+Hyperscape.exe|Hyper Scape|HyperScape_IMM|HyperScape_COM
+HyperScape_BE.exe|Hyper Scape|HyperScape_IMM|HyperScape_COM
+Cyberpunk2077.exe|Cyberpunk 2077|Cyberpunk2077_IMM|
+ACValhalla.exe|Assassin\u2019s Creed Valhalla|ACValhalla_IMM|
+ACValhalla_Plus.exe|Assassin\u2019s Creed Valhalla|ACValhalla_IMM|
+GenshinImpact.exe|Genshin Impact|GenshinImpact_IMM|
+RustClient.exe|RUST|Rust_IMM|
+valheim.exe|Valheim|Valheim_IMM|
+Warframe.x64.exe|Warframe||Warframe_COM
+PathOfExile_x64Steam.exe|Path of Exile|PathOfExile_IMM|
+EscapeFromTarkov.exe|Escape from Tarkov||EscapeFromTarkov_COM
+EscapeFromTarkov_BE.exe|Escape from Tarkov||EscapeFromTarkov_COM
+RobloxPlayerBeta.exe|Roblox - Jailbreak app|Roblox_IMM|
+RobloxPlayerLauncher.exe|Roblox - Jailbreak app|Roblox_IMM|
+OUTRIDERS-Win64-Shipping.exe|Outriders|OutRiders_IMM|
+GTA5.exe|GTA V|GTA5_IMM|
+MechWarrior-Win64-Shipping.exe|MechWarrior 5: Mercenaries|MechWarrior5_IMM|
+CrowfallClient.exe|Crowfall|Crowfall_IMM|
+KnockoutCity.exe|Knockout City||KnockoutCity_COM
+SubnauticaZero.exe|Subnautica: Below Zero|SubnauticaZero_IMM|
+SGWContracts2.exe|Sniper Ghost Warrior Contracts 2|SGWContracts2_IMM|
+ChernobylGame-Win64-Shipping.exe|Chernobylite|Chernobylite_IMM|
+Back4Blood.exe|Back 4 Blood|back4blood_IMM|back4blood_COM
+FarCry6.exe|Far Cry 6|farCry6_IMM|
+ForzaHorizon5.exe|Forza Horizon 5|forzaHorizon5_IMM|
+HaloInfinite.exe|Halo Infinite||haloInfinite_COM
+BF2042.exe|Battlefield 2042|bf2024_IMM|bf2024_COM
+ShooterGame.exe|Ark: Survival Evolved|ARK_IMM|
+DeadByDaylight-Win64-Shipping.exe|Dead by Daylight||deadByDaylight_COM
+DyingLightGame_x64_rwdi.exe|Dying Light 2|dyingLight2_IMM|
+YakuzaLikeADragon.exe|Yakuza: Like a Dragon|yakuya_IMM|
+startup.exe|Yakuza: Like a Dragon|yakuya_IMM|
+GoW.exe|God of War|godOfWar_IMM|
+Icarus-Win64-Shipping.exe|Icarus|icarus_IMM|
+eldenring.exe|Elden Ring|eldenRing_IMM|

@@ -1,0 +1,117 @@
+{
+  "selectedIndex": 2,
+  "profiles": [
+    {
+      "name": "Default",
+      "builtIn": true,
+      "bands": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "bassBoost": {
+        "value": 40,
+        "isEnabled": true
+      },
+      "soundNormalization": {
+        "value": 70,
+        "isEnabled": true
+      },
+      "voiceClarity": {
+        "value": 55,
+        "isEnabled": false
+      }
+    },
+    {
+      "name": "Game",
+      "builtIn": true,
+      "bands": [
+        3,
+        4,
+        5,
+        0,
+        0,
+        0,
+        4,
+        3,
+        4,
+        2
+      ],
+      "bassBoost": {
+        "value": 40,
+        "isEnabled": true
+      },
+      "soundNormalization": {
+        "value": 70,
+        "isEnabled": true
+      },
+      "voiceClarity": {
+        "value": 55,
+        "isEnabled": false
+      }
+    },
+    {
+      "name": "Movie",
+      "builtIn": true,
+      "bands": [
+        3,
+        3,
+        3,
+        1,
+        4,
+        3,
+        3,
+        1,
+        3,
+        3
+      ],
+      "bassBoost": {
+        "value": 40,
+        "isEnabled": true
+      },
+      "soundNormalization": {
+        "value": 70,
+        "isEnabled": true
+      },
+      "voiceClarity": {
+        "value": 55,
+        "isEnabled": false
+      }
+    },
+    {
+      "name": "Music",
+      "builtIn": true,
+      "bands": [
+        4,
+        4,
+        4,
+        0,
+        0,
+        1,
+        2,
+        3,
+        4,
+        0
+      ],
+      "bassBoost": {
+        "value": 40,
+        "isEnabled": true
+      },
+      "soundNormalization": {
+        "value": 70,
+        "isEnabled": true
+      },
+      "voiceClarity": {
+        "value": 55,
+        "isEnabled": false
+      }
+    }
+  ]
+}

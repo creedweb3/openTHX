@@ -1,0 +1,114 @@
+[
+  {
+    "id": 0,
+    "name": "default",
+    "eq_db": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "bass_boost": {
+      "value": 55,
+      "enabled": false
+    },
+    "normalization": {
+      "value": 55,
+      "enabled": false
+    },
+    "vocal_clarity": {
+      "value": 55,
+      "enabled": false
+    }
+  },
+  {
+    "id": 1,
+    "name": "game",
+    "eq_db": [
+      3.0,
+      4.0,
+      5.0,
+      0.0,
+      0.0,
+      0.0,
+      4.0,
+      3.0,
+      4.0,
+      2.0
+    ],
+    "bass_boost": {
+      "value": 55,
+      "enabled": false
+    },
+    "normalization": {
+      "value": 55,
+      "enabled": false
+    },
+    "vocal_clarity": {
+      "value": 55,
+      "enabled": false
+    }
+  },
+  {
+    "id": 2,
+    "name": "movie",
+    "eq_db": [
+      3.0,
+      3.0,
+      3.0,
+      1.0,
+      4.0,
+      3.0,
+      3.0,
+      1.0,
+      3.0,
+      3.0
+    ],
+    "bass_boost": {
+      "value": 55,
+      "enabled": false
+    },
+    "normalization": {
+      "value": 55,
+      "enabled": false
+    },
+    "vocal_clarity": {
+      "value": 55,
+      "enabled": false
+    }
+  },
+  {
+    "id": 3,
+    "name": "music",
+    "eq_db": [
+      4.0,
+      4.0,
+      4.0,
+      0.0,
+      0.0,
+      1.0,
+      2.0,
+      3.0,
+      4.0,
+      0.0
+    ],
+    "bass_boost": {
+      "value": 55,
+      "enabled": false
+    },
+    "normalization": {
+      "value": 55,
+      "enabled": false
+    },
+    "vocal_clarity": {
+      "value": 55,
+      "enabled": false
+    }
+  }
+]

@@ -1,0 +1,185 @@
+﻿// file: 22AD/hp_22AD.proto
+package dysonics.protobufs.apo.razer.pid22AD.headphones;
+message Wall {
+  optional Material material = 1;
+  enum Material {
+    Audience = 0;
+    SmoothConcrete = 1;
+    BrickWall = 2;
+    WoodWall = 3;
+    GlassPane = 4;
+    PlasterCeiling = 5;
+    ThinCarpet = 6;
+    HeavyCarpet = 7;
+    WoodFloor = 8;
+    Curtains = 9;
+    LightAbsorber = 10;
+    HeavyAbsorber = 11;
+    OpenWindow = 12;
+  }
+}
+message Environment {
+  optional RoomType room_type = 1;
+  optional float room_size_x = 2;
+  optional float room_size_y = 3;
+  optional float room_size_z = 4;
+  repeated Wall walls = 5;
+  optional bool direct_response_enabled = 10;
+  optional bool early_response_enabled = 11;
+  optional bool late_response_enabled = 12;
+  optional bool source_model_enabled = 13;
+  optional float num_reflections = 14;
+  optional float clutter_amount = 15;
+  optional float clutter_color_amount = 16;
+  enum RoomType {
+    Custom = 0;
+    Small = 1;
+    Medium = 2;
+    Large = 3;
+    ConcertHall = 4;
+    RecitalHall = 5;
+  }
+}
+message SphericalCoord {
+  optional float azimuth = 1;
+  optional float elevation = 2;
+  optional float range = 3;
+}
+message CartesionCoord {
+  optional float x = 1;
+  optional float y = 2;
+  optional float z = 3;
+}
+message AudioChannel {
+  optional int32 index = 1;
+  optional SphericalCoord spherical_coord = 2;
+  optional CartesionCoord cartesion_coord = 3;
+  optional bool isMuted = 4;
+  optional float model_size = 5;
+  optional float model_offaxis = 6;
+  optional float model_orienation = 7;
+  optional float gain_db = 8;
+}
+message ChannelSettings {
+  repeated AudioChannel channel = 1;
+}
+message EqualizerBand {
+  optional float center_freq = 1;
+  optional float gain_db = 2;
+}
+message UpmixEqBand {
+  optional bool enable = 1;
+  optional float center_freq = 2;
+  optional float gain_db = 3;
+  optional float q_factor = 4;
+}
+message UpmixSettings {
+  optional UpmixType type = 1;
+  optional bool lfe_management = 2;
+  optional float back_delay = 3;
+  optional float side_delay = 4;
+  optional float center_extraction = 5;
+  optional float center_trim = 6;
+  optional float lfe_trim = 7;
+  optional float surround_trim = 8;
+  optional bool vocal_enhance = 9;
+  repeated UpmixEqBand eq_band = 11;
+  enum UpmixType {
+    none = 0;
+    wide_stereo = 1;
+    five_dot_one = 2;
+    seven_dot_one = 3;
+  }
+}
+message PreProcessor {
+  optional bool surround_upmix_enabled = 1;
+  optional int32 surround_upmix_algorithm = 2;
+  optional int32 surround_upmix_num_input_channels = 3;
+  optional int32 surround_upmix_num_output_channels = 4;
+  optional UpmixSettings upmix = 10;
+}
+message PostProcessor {
+  optional bool eq_enabled = 1;
+  repeated EqualizerBand eq_band = 2;
+  optional bool bass_boost_enabled = 4;
+  optional float bass_boost_level = 5;
+  optional bool treble_boost_enabled = 6;
+  optional float treble_boost_level = 7;
+  optional bool normalization_enabled = 8;
+  optional float normalization_level = 9;
+  optional bool vocal_clarity_enabled = 10;
+  optional float vocal_clarity_level = 11;
+  optional bool did_change_volume = 12;
+  optional float scalar_volume = 13;
+  optional float reverb_level = 14;
+}
+message GlobalSettings {
+  optional bool eq_enabled = 1;
+  repeated EqualizerBand eq_band = 2;
+  optional ChannelSettings channel_settings = 3;
+  optional bool bass_boost_enabled = 4;
+  optional float bass_boost_level = 5;
+  optional bool treble_boost_enabled = 6;
+  optional float treble_boost_level = 7;
+  optional bool normalization_enabled = 8;
+  optional float normalization_level = 9;
+  optional bool vocal_clarity_enabled = 10;
+  optional float vocal_clarity_level = 11;
+  optional float reverb_level = 12;
+  optional float volume_scalar = 13;
+  optional bool is_volume_set = 14;
+}
+message CommSettings {
+  optional bool enabled = 1;
+  optional bool voice_clarity_enabled = 2;
+  optional float voice_clarity_level = 3;
+  optional float audio_ducking_percent = 4;
+  optional float volume_scalar = 5;
+}
+message Settings {
+  optional bool virtualizer_enabled = 1;
+  optional ChannelSettings channel_settings = 2;
+  optional Environment environment = 3;
+  optional PreProcessor pre_processor = 4;
+  optional PostProcessor post_processor = 5;
+  optional Preset preset = 7;
+  optional GlobalSettings global_settings = 8;
+  enum Preset {
+    None = 0;
+    Music = 1;
+    Movie = 2;
+    Gaming = 3;
+    Voice = 4;
+  }
+}
+message ChannelData {
+  optional float peak_value = 1;
+  optional float rms_value = 2;
+  optional float azimuth = 3;
+  optional float elevation = 4;
+  optional float range = 5;
+}
+message BandEnergy {
+  optional float value = 1;
+}
+message EnergyTracker {
+  repeated BandEnergy band = 1;
+  optional float angle = 2;
+  optional float previous_angle = 3;
+}
+message Visualizer {
+  repeated ChannelData channel = 1;
+}
+message StreamInfo {
+  optional Visualizer visualizer = 1;
+  optional EnergyTracker tracker = 2;
+  optional int32 num_input_channels = 3;
+  optional ChannelMap input_channel_map = 4;
+  enum ChannelMap {
+    Unspecified = 0;
+    Mono = 1;
+    Stereo = 2;
+    Surround_FiveDotOne = 3;
+    Surround_SevenDotOne = 4;
+  }
+}

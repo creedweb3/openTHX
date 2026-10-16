@@ -1,0 +1,203 @@
+channel_settings {
+  channel {
+    spherical_coord {
+      azimuth: -30.0
+      range: 0.3
+    }
+    model_size: 1.0
+    model_offaxis: -24.0
+    model_orienation: 150.0
+  }
+  channel {
+    spherical_coord {
+      azimuth: 30.0
+      range: 0.3
+    }
+    model_size: 1.0
+    model_offaxis: -24.0
+    model_orienation: 210.0
+  }
+  channel {
+    spherical_coord {
+      range: 0.3
+    }
+    model_size: 1.0
+    model_offaxis: -24.0
+    model_orienation: 180.0
+  }
+  channel {
+    spherical_coord {
+      range: 0.3
+    }
+    model_size: 1.0
+    model_offaxis: -24.0
+    model_orienation: 180.0
+  }
+  channel {
+    spherical_coord {
+      azimuth: -90.0
+      range: 0.3
+    }
+    model_size: 1.0
+    model_offaxis: -24.0
+    model_orienation: 90.0
+  }
+  channel {
+    spherical_coord {
+      azimuth: 90.0
+      range: 0.3
+    }
+    model_size: 1.0
+    model_offaxis: -24.0
+    model_orienation: 270.0
+  }
+  channel {
+    spherical_coord {
+      azimuth: -120.0
+      range: 0.3
+    }
+    model_size: 1.0
+    model_offaxis: -24.0
+    model_orienation: 60.0
+  }
+  channel {
+    spherical_coord {
+      azimuth: 120.0
+      range: 0.3
+    }
+    model_size: 1.0
+    model_offaxis: -24.0
+    model_orienation: 300.0
+  }
+}
+environment {
+  room_type: Large
+  walls {
+    material: SmoothConcrete
+  }
+  walls {
+    material: OpenWindow
+  }
+  walls {
+    material: OpenWindow
+  }
+  walls {
+    material: OpenWindow
+  }
+  walls {
+    material: OpenWindow
+  }
+  walls {
+    material: OpenWindow
+  }
+  num_reflections: 3.0
+}
+post_processor {
+  eq_enabled: true
+  eq_band {
+    center_freq: 37.0
+    gain_db: 1.2063493
+  }
+  eq_band {
+    center_freq: 64.0
+    gain_db: 1.0793651
+  }
+  eq_band {
+    center_freq: 125.0
+    gain_db: 0.82539684
+  }
+  eq_band {
+    center_freq: 250.0
+    gain_db: 2.7301588
+  }
+  eq_band {
+    center_freq: 500.0
+    gain_db: 2.4761906
+  }
+  eq_band {
+    center_freq: 1000.0
+    gain_db: 2.4761906
+  }
+  eq_band {
+    center_freq: 2000.0
+    gain_db: 2.857143
+  }
+  eq_band {
+    center_freq: 4000.0
+    gain_db: 2.2222223
+  }
+  eq_band {
+    center_freq: 8000.0
+    gain_db: 1.7142857
+  }
+  eq_band {
+    center_freq: 16000.0
+    gain_db: 0.82539684
+  }
+  bass_boost_enabled: true
+  bass_boost_level: 0.25
+  treble_boost_enabled: true
+  treble_boost_level: 0.44
+  normalization_enabled: true
+  normalization_level: 0.51
+  vocal_clarity_enabled: true
+  vocal_clarity_level: 0.51
+  scalar_volume: 1.0
+}
+global_settings {
+  eq_band {
+    center_freq: 37.0
+  }
+  eq_band {
+    center_freq: 64.0
+  }
+  eq_band {
+    center_freq: 125.0
+  }
+  eq_band {
+    center_freq: 250.0
+  }
+  eq_band {
+    center_freq: 500.0
+  }
+  eq_band {
+    center_freq: 1000.0
+  }
+  eq_band {
+    center_freq: 2000.0
+  }
+  eq_band {
+    center_freq: 4000.0
+  }
+  eq_band {
+    center_freq: 8000.0
+  }
+  eq_band {
+    center_freq: 16000.0
+  }
+  channel_settings {
+    channel {
+    }
+    channel {
+      index: 1
+    }
+    channel {
+      index: 2
+    }
+    channel {
+      index: 3
+    }
+    channel {
+      index: 4
+    }
+    channel {
+      index: 5
+    }
+    channel {
+      index: 6
+    }
+    channel {
+      index: 7
+    }
+  }
+}
