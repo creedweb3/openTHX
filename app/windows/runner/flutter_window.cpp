@@ -102,6 +102,11 @@ bool FlutterWindow::OnCreate() {
   // Windows 11 draws a 1px grey border over the app's accent one; drop it.
   DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &kDwmColorNone,
                         sizeof(kDwmColorNone));
+  // With the frame extended into the client area (acrylic, below), DWM
+  // draws its own caption buttons there, showing through the header as a
+  // stray box. Without a system menu it draws none; the app has – and ×.
+  SetWindowLongPtr(window, GWL_STYLE,
+                   GetWindowLongPtr(window, GWL_STYLE) & ~WS_SYSMENU);
   SetWindowPos(window, nullptr, 0, 0, 0, 0,
                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                    SWP_NOACTIVATE);
