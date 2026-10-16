@@ -20,3 +20,6 @@ host/as_*/
 profiles.bak/
 host/*.pb
 *.etl
+
+# Native Linux test build (engine/linux/build.sh)
+engine/linux/test_offline_remote

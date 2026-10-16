@@ -382,3 +382,67 @@ No behaviour change on Windows: `tools/ab_real.py` with the engine alone
 Crisp bit-identical to real THX (-400 dB in every window), Spotify.exe THX
 Spatial Audio -38.5 dB before, -38.2 and -37.3 dB after (THX's own
 randomness). `test_presets.exe` passes.
+
+## Result of milestone M2 (2026-10-16): done
+
+- `engine/core/thx_ipc.h`: the frame and message types of section 2.1
+  (HELLO, CREATE, DESTROY, SETTINGS, ENABLE, START, STOP, PROCESS_BATCH).
+  Every request gets a reply with the same seq and an int32 status.
+- `engine/wine/thxhost.cpp` -> `engine/openthx-thxhost.exe` (built by
+  `engine/build.cmd` with llvm-mingw, like `test_offline.exe`): `ThxApo`
+  unchanged, one per instance id, requests on stdin, replies on stdout, exits
+  when stdin closes. HELLO reports the DLL's SHA-256, MXCSR, cpuid and XCR0
+  as the DLL sees them (in WSL2: `64eebc3c...`, MXCSR 0x1F80, XCR0 7). Its
+  thread is named `othx-rt` for section 2.3.
+- `engine/linux/thx_remote.{h,cpp}`: `ThxHost` starts `wine
+  openthx-thxhost.exe` with pipes and makes the calls; `ThxRemote` is the
+  `ThxBackend` for one instance; `ThxHost::process_batch` sends all
+  instances' blocks of a period in one round trip.
+- `engine/linux/test_offline_remote` (`engine/linux/build.sh`, g++): the L1
+  tool, with the arguments and switches of `test_offline.exe` and, with
+  `--multi`, of `test_multi.exe`.
+- `tools/wine_m2/run_l0_l1.sh <kit>`: runs L0 and L1 on a kit and compares
+  with the Windows hashes.
+
+Simpler than section 2.1, for now:
+- START runs on the host's one thread and the client waits for it. A setup
+  thread only pays off once the M3 worker keeps sending batches while an app
+  starts.
+- No LOG message: the host's stderr (THX's trace with verbose) goes straight
+  to the engine's stderr.
+- HELLO does not send the MFX table yet (Mode B, M5).
+
+Results in Arch WSL2 (wine-11.19), host built from this commit:
+
+| Kit | L0 (Windows exes under Wine) | L1 (native client + Wine host) |
+|---|---|---|
+| S1 kit (7 cases) | 7/7 byte-identical | 7/7 byte-identical |
+| M1 reference set (54 `test_offline` + 6 x 4 `test_multi`) | 78/78 | 78/78 |
+
+Latency (L1, unpaced unless noted; round trip = request written to reply
+read, THX processing included):
+
+| Case | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|
+| DSP off, 2-8 ch (IPC floor) | 36-43 us | 70-91 us | 99-171 us | 171 us |
+| Crisp, 2-8 ch | 170-193 us | 236-311 us | 331-406 us | 406 us |
+| Spatial, 2 ch | 409 us | 734 us | 1.09 ms | 1.09 ms |
+| Spatial, 8 ch (7.1) | 665-734 us | 919-1041 us | 1.2-1.7 ms | 4.0 ms (once) |
+| Spatial 2 ch, paced 10 ms (S1 `paced`) | 607 us | 741 us | 771 us | 771 us |
+| 4 instances in one batch, 2 ch | 1.35 ms | 2.05 ms | 2.39 ms | 2.39 ms |
+| 4 instances in one batch, 8 ch | 2.31 ms | 3.02 ms | 3.54 ms | 3.54 ms |
+
+- THX start (START, measured in the host): 6-35 ms per instance, median 24.
+- Host start with HELLO: about 0.1 s with wineserver running, 1.5 s cold.
+- L0 wall time per run (Wine start included): 0.2-2.3 s, as in S1.
+
+One instance meets the p99.9 < 2 ms target of section 2.2 with room; the IPC
+itself costs under 0.2 ms. Four instances processed one after another in the
+host do not (2.4-3.5 ms); THX's own processing dominates, so M4 should
+process the instances of a batch on parallel host threads (safe with the
+per-instance rand state). WSL2 is not a real-time system: repeat on the Arch
+machine with RT scheduling in M4.
+
+No change on Windows: `engine/build.cmd` only adds the host; the engine,
+`test_offline.exe` and `test_multi.exe` sources are untouched;
+`test_presets.exe` passes.
