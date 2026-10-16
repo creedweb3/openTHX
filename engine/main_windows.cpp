@@ -1049,7 +1049,20 @@ int relaunch_later(bool managed, int code) {
 int main(int argc, char **argv) {
     std::string in_name = "CABLE Output", out_name, vol_name = "CABLE Input", thx_name = "THX Spatial";
     std::string profiles_dir = "profiles", profile = kRazerDevice;
+    // THX's DLL: openTHX's own copy (thx\ next to engine\), so it keeps
+    // working without Razer THX installed; else the one Razer installed.
     std::wstring dll = L"C:\\Windows\\System32\\RZTHXHPAPO.dll";
+    {
+        wchar_t exe[MAX_PATH];
+        DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dir(exe, n);
+        dir = dir.substr(0, dir.find_last_of(L'\\'));
+        for (std::wstring candidate : {dir + L"\\..\\thx\\RZTHXHPAPO.dll", dir + L"\\RZTHXHPAPO.dll"})
+            if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                dll = candidate;
+                break;
+            }
+    }
     int port = 47800;
     bool verbose = false, profile_given = false, managed = false;
     for (int i = 1; i < argc; i++) {
@@ -1070,6 +1083,8 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+
+    fprintf(stderr, "openthx: THX DLL %s\n", narrow(dll.c_str()).c_str());
 
     // One engine per user session: a second one would play everything twice.
     HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\openTHXEngine");
