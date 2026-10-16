@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'engine.dart';
 import 'eq_profiles.dart';
@@ -599,10 +600,7 @@ class TopBar extends StatelessWidget {
               heightFactor: 1,
               child: Text(text, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: color ?? p.fg))),
         );
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.line))),
-      child: Row(children: [
+    final bar = Row(children: [
         Expanded(
           child: Wrap(spacing: 6, runSpacing: 6, children: [
             Container(
@@ -637,10 +635,39 @@ class TopBar extends StatelessWidget {
             ConstrainedBox(constraints: const BoxConstraints(maxWidth: 220), child: box('${_deviceShort(st.output)} · 48 khz')),
           ],
         ],
-      ]),
+        if (Platform.isWindows) ...[
+          const SizedBox(width: 12),
+          RiceButton(label: '–', quiet: true, size: const Size(30, 30), semanticLabel: 'Minimise', onPressed: () => _window('minimize')),
+          const SizedBox(width: 6),
+          // Hides the window; the engine keeps playing. Starting openTHX shows it again.
+          RiceButton(label: '×', quiet: true, size: const Size(30, 30), semanticLabel: 'Close window', onPressed: () => _window('hide')),
+        ],
+      ]);
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.line))),
+      // On Windows this header is the title bar (the runner drops the native
+      // one): its empty space drags the window, a double-click maximises.
+      child: !Platform.isWindows
+          ? bar
+          : Stack(children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: (_) => _window('startDrag'),
+                  onDoubleTap: () => _window('toggleMaximize'),
+                ),
+              ),
+              bar,
+            ]),
     );
   }
 }
+
+/// Window controls implemented by the Windows runner (flutter_window.cpp).
+const _windowChannel = MethodChannel('openthx/window');
+
+void _window(String method) => _windowChannel.invokeMethod<void>(method);
 
 /// Two columns that stack on narrow windows.
 class Columns extends StatelessWidget {

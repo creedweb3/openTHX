@@ -1,8 +1,54 @@
 #include "flutter_window.h"
 
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <flutter/standard_method_codec.h>
+#include <windowsx.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+constexpr DWORD kDwmCornersSquare = 1;  // DWMWCP_DONOTROUND
+
+// Width of the resize band along the window edges, in logical pixels.
+constexpr int kResizeBand = 6;
+
+// The resize edge or corner under a screen point, or HTNOWHERE.
+LRESULT EdgeHit(HWND window, POINT pt) {
+  if (IsZoomed(window)) {
+    return HTNOWHERE;
+  }
+  RECT r;
+  GetWindowRect(window, &r);
+  const int band = MulDiv(kResizeBand, GetDpiForWindow(window), 96);
+  const bool left = pt.x < r.left + band, right = pt.x >= r.right - band;
+  const bool top = pt.y < r.top + band, bottom = pt.y >= r.bottom - band;
+  if (top) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+  if (bottom) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+  if (left) return HTLEFT;
+  if (right) return HTRIGHT;
+  return HTNOWHERE;
+}
+
+// The Flutter view fills the whole window; along the edges it lets the
+// pointer through to the frame, so the window can still be resized.
+LRESULT CALLBACK ViewSubclass(HWND view, UINT message, WPARAM wparam,
+                              LPARAM lparam, UINT_PTR, DWORD_PTR) {
+  if (message == WM_NCHITTEST &&
+      EdgeHit(GetAncestor(view, GA_ROOT),
+              {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}) != HTNOWHERE) {
+    return HTTRANSPARENT;
+  }
+  return DefSubclassProc(view, message, wparam, lparam);
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -27,6 +73,49 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  // No native title bar: the app's header is the top bar and its 2px accent
+  // border the frame. WM_NCCALCSIZE below drops the caption; recompute it.
+  HWND window = GetHandle();
+  DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &kDwmCornersSquare, sizeof(kDwmCornersSquare));
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
+  SetWindowSubclass(flutter_controller_->view()->GetNativeWindow(),
+                    ViewSubclass, 1, 0);
+
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "openthx/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        HWND hwnd = GetHandle();
+        const std::string& method = call.method_name();
+        if (method == "startDrag") {
+          // Hand the press to Windows as a title bar drag, so snapping and
+          // dragging off a maximised window work as usual.
+          POINT pt;
+          GetCursorPos(&pt);
+          ReleaseCapture();
+          PostMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(pt.x, pt.y));
+        } else if (method == "toggleMaximize") {
+          ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        } else if (method == "minimize") {
+          ShowWindow(hwnd, SW_MINIMIZE);
+        } else if (method == "hide") {
+          // The window goes away; the app and the engine keep running.
+          // Starting openTHX again shows it (main.cpp).
+          ShowWindow(hwnd, SW_HIDE);
+        } else {
+          result->NotImplemented();
+          return;
+        }
+        result->Success();
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -40,6 +129,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -51,6 +141,33 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  switch (message) {
+    case WM_NCCALCSIZE:
+      if (wparam) {
+        // The client area takes the whole window: no caption, no frame.
+        // Maximised, Windows places the window past the screen edges by
+        // the frame's thickness, so keep that part off screen.
+        if (IsZoomed(hwnd)) {
+          auto params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+          const UINT dpi = GetDpiForWindow(hwnd);
+          const int pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+          const int fx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + pad;
+          const int fy = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + pad;
+          params->rgrc[0].left += fx;
+          params->rgrc[0].top += fy;
+          params->rgrc[0].right -= fx;
+          params->rgrc[0].bottom -= fy;
+        }
+        return 0;
+      }
+      break;
+    case WM_NCHITTEST: {
+      const LRESULT edge =
+          EdgeHit(hwnd, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+      return edge != HTNOWHERE ? edge : HTCLIENT;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

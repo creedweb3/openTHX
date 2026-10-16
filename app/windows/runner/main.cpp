@@ -7,6 +7,14 @@
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // One window: the header's close button only hides it, so starting openTHX
+  // again shows the running one.
+  if (HWND running = ::FindWindow(L"FLUTTER_RUNNER_WIN32_WINDOW", L"openthx")) {
+    ::ShowWindow(running, ::IsIconic(running) ? SW_RESTORE : SW_SHOW);
+    ::SetForegroundWindow(running);
+    return EXIT_SUCCESS;
+  }
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
