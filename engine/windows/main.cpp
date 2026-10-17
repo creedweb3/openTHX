@@ -911,9 +911,9 @@ int main(int argc, char **argv) {
             if (!audio.thx_id.empty()) {
                 static RazerPick seen = razer_app_pick();  // picks before this engine started are not news
                 RazerPick now = razer_app_pick();
-                // A new pick: another save in the same journal, or a different
-                // device (a new journal file alone is not a pick).
-                bool news = !now.id.empty() && ((now.file == seen.file && now.saves > seen.saves) || _wcsicmp(now.id.c_str(), seen.id.c_str()) != 0);
+                // A new pick: a save the journal did not hold before. A new
+                // journal file starts empty, so every save in it is new.
+                bool news = !now.id.empty() && now.saves > (now.file == seen.file ? seen.saves : 0);
                 const std::wstring pick = now.id;
                 seen = now;
                 if (news) {
