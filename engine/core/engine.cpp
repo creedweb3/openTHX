@@ -492,7 +492,24 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
                     block_in_[f * 2 + 1] = block_in_[f * channels + 1];
                 }
             }
-            p->thx->process(block_in_.data(), block_out_.data());
+            if (spatial_off_ && p.get() != test_pipe_) {
+                // Spatial off: nothing between the app and the headphones.
+                // Stereo is copied as is; surround gets a plain downmix.
+                const int in_ch = p->thx_channels;
+                for (int f = 0; f < kBlock; f++) {
+                    const float *x = &block_in_[(size_t)f * in_ch];
+                    float l = x[0], r = x[1];
+                    if (in_ch >= 6) {  // C, LFE, BL, BR (5.1); SL, SR (7.1)
+                        l += 0.7071f * (x[2] + x[3]) + 0.5f * x[4];
+                        r += 0.7071f * (x[2] + x[3]) + 0.5f * x[5];
+                        if (in_ch >= 8) l += 0.5f * x[6], r += 0.5f * x[7];
+                    }
+                    block_out_[f * 2] = l;
+                    block_out_[f * 2 + 1] = r;
+                }
+            } else {
+                p->thx->process(block_in_.data(), block_out_.data());
+            }
             if (dump_dir_) {  // debugging: each app's THX input and output, block by block
                 if (!p->dump_in) {
                     std::string base = join(dump_dir_, p->exe + "." + std::to_string(p->pid));

@@ -225,6 +225,15 @@ compares loopback recordings of the headphones; offline renders with
   Windows applies it after THX in both paths, so loud passages reach full
   scale inside THX and clip, then are scaled to 13 %: identical peaks of
   exactly 0.1300 in real THX and openTHX.
+- Bypass (spatial off) is now raw (2026-10-17): the engine does not feed THX
+  at all; stereo is copied as is, surround gets a plain downmix (C and LFE at
+  0.7071, sides and rears at 0.5). Checked with OPENTHX_DUMP: in bypass every
+  output sample equals its input sample (0 of 1,565,760 differ). Before, it ran
+  THX with Razer's SPATIAL OFF settings (79-sample latency, THX's downmix).
+  tools/ab_raw.py checks it against the file on a 48 kHz device, or with
+  --live against real THX with its DSP off. The Px7 over Bluetooth runs at
+  44.1 kHz and its loopback capture drops data (soundcard "data discontinuity"),
+  so exactness checks need the USB entry or another 48 kHz device.
 - Reporting an already-playing app to the service through IRzThxSrvAudSes
   (StateChanged 2, Created, StateChanged 1) returns S_OK but did not make real
   THX virtualize TIDAL (still -68.6 dB against device-only); the pairing likely
