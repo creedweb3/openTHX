@@ -292,6 +292,27 @@ struct RazerRegistry : RazerSource {
     std::vector<std::string> apps() override { return list_razer_apps(); }
 };
 
+// Point Razer's THX Spatial device at the headphone endpoint `id`, the
+// "output device" in Razer's app: IRzThxSrvApp::SetVirtAudDeviceId on its
+// service (no admin needed). Only when it differs: a change makes Razer's
+// helper re-initialise.
+void sync_razer_route(const std::wstring &id) {
+    static const CLSID clsid = {0xE141EF06, 0x406E, 0x429A, {0x94, 0x0F, 0xF4, 0xF9, 0xA3, 0x98, 0xBE, 0x6F}};
+    static const IID iid = {0x6A5234CC, 0x0FF7, 0x4F42, {0x83, 0xE0, 0xFB, 0xF0, 0xE7, 0xD3, 0xD3, 0xF4}};
+    if (id.empty() || id.size() >= 260) return;
+    IUnknown *app = nullptr;
+    if (FAILED(CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, iid, (void **)&app))) return;
+    using Call = HRESULT(STDMETHODCALLTYPE *)(IUnknown *, wchar_t *);
+    void **vt = *(void ***)app;
+    wchar_t now[260] = {}, want[260] = {};
+    wcscpy_s(want, id.c_str());
+    if (FAILED(((Call)vt[24])(app, now)) || _wcsicmp(now, want) != 0) {  // GetVirtAudDeviceId, SetVirtAudDeviceId
+        HRESULT hr = ((Call)vt[23])(app, want);
+        fprintf(stderr, "openthx: Razer THX now plays to the same device (0x%08lx)\n", (unsigned long)hr);
+    }
+    app->Release();
+}
+
 // RZTHXHelper.exe watches the audio sessions on the THX device and reports
 // them to Razer's service, which pairs each THX stream with its app and serves
 // the app's settings. It crashes now and then (access violation at +0x44ef,
@@ -734,6 +755,8 @@ int main(int argc, char **argv) {
         auto next = std::make_unique<Output>();
         IMMDevice *dev = name.empty() ? nullptr : find_device(en, eRender, widen(name));
         bool ok = dev && next->open(dev, name, dll_module);
+        // Real THX follows too, so the REAL THX button plays where openTHX plays.
+        if (ok && !audio.thx_id.empty()) sync_razer_route(device_id(dev));
         if (dev) dev->Release();
         if (!ok && !name.empty()) {
             fprintf(stderr, "openthx: cannot play to %s\n", name.c_str());
