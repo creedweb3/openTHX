@@ -331,53 +331,6 @@ void sync_razer_route(const std::wstring &id) {
     g_razer_route = id;
 }
 
-// The output device last picked in Razer's THX app, as the endpoint id, or
-// "". The app saves it in its web storage (virtualOutputDeviceData) but often
-// does not pass it to its service until later, so it is read from there.
-// Only the leveldb journal (.log) is read: a compacted table may be compressed.
-// `saves` counts the pick records in the journal, so picking the same device
-// again is seen too; it restarts when the app starts a new journal file.
-struct RazerPick {
-    std::wstring id, file;
-    size_t saves = 0;
-};
-RazerPick razer_app_pick() {
-    RazerPick out;
-    wchar_t base[MAX_PATH];
-    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) return out;
-    std::wstring dir = std::wstring(base) + L"\\Razer\\RzAppEngine\\User Data\\Default\\Local Storage\\leveldb\\";
-    WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"*.log").c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE) return out;
-    std::string pick;
-    do {
-        out.file = fd.cFileName;
-        HANDLE f = CreateFileW((dir + fd.cFileName).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                               nullptr, OPEN_EXISTING, 0, nullptr);
-        if (f == INVALID_HANDLE_VALUE) continue;
-        LARGE_INTEGER size{};
-        GetFileSizeEx(f, &size);
-        std::string data((size_t)std::min<LONGLONG>(size.QuadPart, 64 << 20), '\0');
-        DWORD got = 0;
-        ReadFile(f, data.data(), (DWORD)data.size(), &got, nullptr);
-        CloseHandle(f);
-        data.resize(got);
-        // The newest record is the last one in the journal.
-        static const std::string key = "\"virtualOutputDeviceData\":{\"name\":\"";
-        for (size_t at = data.find(key); at != std::string::npos; at = data.find(key, at + 1)) {
-            size_t id = data.find("\"id\":\"", at + key.size());
-            size_t end = id == std::string::npos ? id : data.find('"', id + 6);
-            if (end != std::string::npos && end - id < 120) {
-                pick = data.substr(id + 6, end - id - 6);
-                out.saves++;
-            }
-        }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
-    out.id = widen(pick);
-    return out;
-}
-
 // RZTHXHelper.exe watches the audio sessions on the THX device and reports
 // them to Razer's service, which pairs each THX stream with its app and serves
 // the app's settings. It crashes now and then (access violation at +0x44ef,
@@ -859,6 +812,9 @@ int main(int argc, char **argv) {
 
     const size_t max_queue = (size_t)kBlock * 2 * 10;  // > 100 ms queued: the clocks drifted apart
     HANDLE no_output = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // waited on while no device is open
+    // Razer's service pulses this on every output-device change (SetVirtAudDeviceId),
+    // so a pick in Razer's app wakes the loop at once instead of at the next poll.
+    HANDLE razer_change = audio.thx_id.empty() ? nullptr : OpenEventW(SYNCHRONIZE, FALSE, L"Global\\RazerTHXHPModeAPOEvent");
     ULONGLONG last_default_check = 0, last_app_check = 0, last_helper_check = 0;
     while (!quit) {
         std::string picked;
@@ -880,9 +836,11 @@ int main(int argc, char **argv) {
             last_default_check = 0;
         }
         std::vector<HANDLE> events = {hp->ren.event ? hp->ren.event : no_output};
+        if (razer_change) events.push_back(razer_change);
         for (auto &p : eng.pipes)
             if (auto *c = dynamic_cast<CapturePipe *>(p.get())) events.push_back(c->event);
         DWORD w = WaitForMultipleObjects((DWORD)std::min<size_t>(events.size(), MAXIMUM_WAIT_OBJECTS), events.data(), FALSE, 200);
+        if (razer_change && w == WAIT_OBJECT_0 + 1) last_default_check = 0;  // Razer changed its output: check now
         hp->meter.poll(st);
         if (GetTickCount64() - last_app_check > 50) {
             last_app_check = GetTickCount64();
@@ -892,7 +850,7 @@ int main(int argc, char **argv) {
             eng.handle_import();
             eng.follow_apps(list_sessions(sessions));
         }
-        if (GetTickCount64() - last_default_check > 500) {
+        if (GetTickCount64() - last_default_check > 100) {
             // Follow the devices: when the one playing went away, play on the
             // fallback; when the one picked is back, return to it.
             auto outs = list_outputs(en, vol_name, thx_name);
@@ -902,24 +860,16 @@ int main(int argc, char **argv) {
                 st.outputs = outs;
                 def = st.default_output;
             }
-            // One device for both apps, picked in either. A pick in Razer's app
-            // (read from its storage, as it often never reaches its service)
-            // becomes openTHX's pick; switch_output then sets Razer's service
-            // too. Razer's app also re-applies the device in its window at
-            // moments of its own (its start, a change of Windows' default
-            // device, which the REAL THX button makes); that is put back.
-            if (!audio.thx_id.empty()) {
-                static RazerPick seen = razer_app_pick();  // picks before this engine started are not news
-                RazerPick now = razer_app_pick();
-                // A new pick: a save the journal did not hold before. A new
-                // journal file starts empty, so every save in it is new.
-                bool news = !now.id.empty() && now.saves > (now.file == seen.file ? seen.saves : 0);
-                const std::wstring pick = now.id;
-                seen = now;
-                if (news) {
+            // One device for both apps, picked in either. Razer's service holds
+            // the truth: a pick in openTHX is sent there (switch_output), and a
+            // change there, from Razer's app or anything else, is followed here.
+            if (!audio.thx_id.empty() && !g_razer_route.empty()) {
+                std::wstring route = razer_route();
+                if (!route.empty() && _wcsicmp(route.c_str(), g_razer_route.c_str()) != 0) {
+                    g_razer_route = route;
                     std::string name;
                     IMMDevice *dev = nullptr;
-                    if (SUCCEEDED(en->GetDevice(pick.c_str(), &dev))) {
+                    if (SUCCEEDED(en->GetDevice(route.c_str(), &dev))) {
                         IPropertyStore *props = nullptr;
                         PROPVARIANT pv;
                         PropVariantInit(&pv);
@@ -931,38 +881,9 @@ int main(int argc, char **argv) {
                         dev->Release();
                     }
                     if (std::find(outs.begin(), outs.end(), name) != outs.end()) {
-                        fprintf(stderr, "openthx: output picked in Razer THX: %s\n", name.c_str());
+                        fprintf(stderr, "openthx: output changed in Razer THX: %s\n", name.c_str());
                         preferred = name;
                         write_file(join(profiles_dir, "output.txt"), Blob(name.begin(), name.end()));
-                        if (name == hp->name) sync_razer_route(pick);  // already playing there: just tell Razer's service
-                    }
-                } else if (!g_razer_route.empty()) {
-                    std::wstring route = razer_route();
-                    if (!route.empty() && _wcsicmp(route.c_str(), g_razer_route.c_str()) != 0) {
-                        if (_wcsicmp(route.c_str(), now.id.c_str()) == 0) {
-                            sync_razer_route(g_razer_route);  // Razer's app re-applying the old device in its window
-                        } else {
-                            // Changed in Razer's service some other way: follow it.
-                            g_razer_route = route;
-                            std::string name;
-                            IMMDevice *dev = nullptr;
-                            if (SUCCEEDED(en->GetDevice(route.c_str(), &dev))) {
-                                IPropertyStore *props = nullptr;
-                                PROPVARIANT pv;
-                                PropVariantInit(&pv);
-                                if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props))) {
-                                    if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name = narrow(pv.pwszVal);
-                                    PropVariantClear(&pv);
-                                    props->Release();
-                                }
-                                dev->Release();
-                            }
-                            if (std::find(outs.begin(), outs.end(), name) != outs.end()) {
-                                fprintf(stderr, "openthx: output changed in Razer THX: %s\n", name.c_str());
-                                preferred = name;
-                                write_file(join(profiles_dir, "output.txt"), Blob(name.begin(), name.end()));
-                            }
-                        }
                     }
                 }
             }
