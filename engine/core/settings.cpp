@@ -12,7 +12,10 @@ namespace openthx {
 void load_app_modes(State &st) {
     for (auto &l : read_lines(join(st.profiles_dir, "apps.txt"))) {
         size_t eq = l.find('=');
-        if (eq != std::string::npos) st.app_modes[l.substr(0, eq)] = l.substr(eq + 1);
+        if (eq == std::string::npos) continue;
+        std::string mode = l.substr(eq + 1);
+        if (mode == "crisp") mode = "stereo";  // an old mode: with the virtualizer off THX renders both the same
+        st.app_modes[l.substr(0, eq)] = mode;
     }
 }
 
@@ -48,7 +51,6 @@ std::string effective_mode(const State &st, const std::string &app) {
 
 std::string mode_title(const State &st, const std::string &app, const std::string &mode) {
     if (mode == "stereo") return "Stereo";
-    if (mode == "crisp") return "THX Crisp (no room)";
     if (mode == "spatial") return "THX Spatial Audio";
     auto g = st.games.find(app);
     std::string game = g == st.games.end() ? app : g->second.name;

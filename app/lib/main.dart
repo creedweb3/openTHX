@@ -1260,14 +1260,14 @@ String modeLabel(String mode) => switch (mode) {
       _ => mode.toLowerCase(),
     };
 
-/// Razer-style app list: stereo, THX Spatial or crisp for every app, plus the
+/// Razer-style app list: stereo or THX Spatial for every app, plus the
 /// THX modes a game really has (the engine lists only those).
 class AppsPage extends StatelessWidget {
   const AppsPage({super.key, required this.engine});
 
   final EngineClient engine;
 
-  static const _order = [('stereo', 'stereo'), ('spatial', 'spatial'), ('crisp', 'crisp'), ('IMM', 'environmental'), ('COM', 'competitive')];
+  static const _order = [('stereo', 'stereo'), ('spatial', 'spatial'), ('IMM', 'environmental'), ('COM', 'competitive')];
 
   @override
   Widget build(BuildContext context) {

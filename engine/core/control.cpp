@@ -64,7 +64,7 @@ std::string status_json(State &st) {
     for (auto &row : rows) {
         const std::string &a = row.exe;
         auto g = st.games.find(a);
-        std::string modes = "\"stereo\",\"spatial\",\"crisp\"";
+        std::string modes = "\"stereo\",\"spatial\"";
         if (g != st.games.end() && !g->second.imm.empty()) modes += ",\"IMM\"";
         if (g != st.games.end() && !g->second.com.empty()) modes += ",\"COM\"";
         apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"title\":\"" +

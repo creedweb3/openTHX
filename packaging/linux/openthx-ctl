@@ -2,7 +2,7 @@
 # openthx-ctl: openTHX from the Hyprland rice (Waybar, rofi, mako).
 #
 #   openthx-ctl bar      one JSON line for Waybar's custom/openthx module
-#   openthx-ctl cycle    next mode for the playing app: stereo > spatial > crisp,
+#   openthx-ctl cycle    next mode for the playing app: stereo <> spatial,
 #                        and environmental <> competitive for THX games
 #   openthx-ctl pick     rofi: pick an app, then its mode (SUPER+A)
 #   openthx-ctl toggle   spatial on/off (openthx <> bypass)
@@ -110,7 +110,7 @@ cmd_cycle() {
     next=$(q 'playing | .mode as $m
         | if $m == "IMM" and (.modes | index("COM")) then "COM"
           elif $m == "COM" and (.modes | index("IMM")) then "IMM"
-          else {"stereo": "spatial", "spatial": "crisp", "crisp": "stereo"}[$m] // "spatial" end')
+          else {"stereo": "spatial", "spatial": "stereo"}[$m] // "spatial" end')
     set_app_mode "$app" "$next" "$(q 'playing | display')"
 }
 

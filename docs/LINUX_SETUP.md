@@ -160,7 +160,7 @@ on the Arch machine after the setup:
 2. Play a Windows render and the matching Linux recording back to back on the
    headphones, openTHX off (bypass) so nothing is processed twice:
    `pw-cat -p --format f32 --rate 48000 --channels 2 <file>.f32`.
-3. Then live: the same songs and a game in each mode (stereo, spatial, crisp,
+3. Then live: the same songs and a game in each mode (stereo, spatial,
    a game's environmental/competitive) against your memory of Windows, or
    against Windows recordings in `captures/`.
 

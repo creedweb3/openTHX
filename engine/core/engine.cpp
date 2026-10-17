@@ -33,7 +33,6 @@ Blob Engine::mode_settings(const std::string &app, const std::string &mode, cons
     // which is what real THX plays when its service has not matched
     // the stream to its app (EQ, bass, normalization; no virtual
     // speakers or room).
-    if (mode == "crisp") return device;
     if (mode == "stereo") {
         path = app_path(app, "stereo");
         Blob b = app.empty() ? Blob() : read_file(path);

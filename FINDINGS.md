@@ -225,6 +225,11 @@ compares loopback recordings of the headphones; offline renders with
   Windows applies it after THX in both paths, so loud passages reach full
   scale inside THX and clip, then are scaled to 13 %: identical peaks of
   exactly 0.1300 in real THX and openTHX.
+- Stereo and crisp render identically (2026-10-17, host/thx_host.exe on the
+  ab1 stimulus, 0 of 1,632,000 samples differ): with the virtualizer off THX
+  ignores the stream's own post-processor (normalization 0.66, reverb 0.48
+  kept by Razer's PRESET 0), so an app's "Stereo" equals the device settings
+  (crisp). This settles RE_RAZER_APP.md 4.3.
 - Bypass (spatial off) is now raw (2026-10-17): the engine does not feed THX
   at all; stereo is copied as is, surround gets a plain downmix (C and LFE at
   0.7071, sides and rears at 0.5). Checked with OPENTHX_DUMP: in bypass every
