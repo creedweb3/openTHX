@@ -29,3 +29,4 @@ engine/linux/openthx-engine
 
 # Packaged builds
 dist/
+engine/linux/test_mfx
