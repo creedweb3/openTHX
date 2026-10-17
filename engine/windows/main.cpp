@@ -296,21 +296,39 @@ struct RazerRegistry : RazerSource {
 // "output device" in Razer's app: IRzThxSrvApp::SetVirtAudDeviceId on its
 // service (no admin needed). Only when it differs: a change makes Razer's
 // helper re-initialise.
-void sync_razer_route(const std::wstring &id) {
+// The route last set or seen, so a change made in Razer's app is told apart.
+std::wstring g_razer_route;
+
+IUnknown *razer_app_service() {
     static const CLSID clsid = {0xE141EF06, 0x406E, 0x429A, {0x94, 0x0F, 0xF4, 0xF9, 0xA3, 0x98, 0xBE, 0x6F}};
     static const IID iid = {0x6A5234CC, 0x0FF7, 0x4F42, {0x83, 0xE0, 0xFB, 0xF0, 0xE7, 0xD3, 0xD3, 0xF4}};
-    if (id.empty() || id.size() >= 260) return;
     IUnknown *app = nullptr;
-    if (FAILED(CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, iid, (void **)&app))) return;
-    using Call = HRESULT(STDMETHODCALLTYPE *)(IUnknown *, wchar_t *);
-    void **vt = *(void ***)app;
-    wchar_t now[260] = {}, want[260] = {};
-    wcscpy_s(want, id.c_str());
-    if (FAILED(((Call)vt[24])(app, now)) || _wcsicmp(now, want) != 0) {  // GetVirtAudDeviceId, SetVirtAudDeviceId
-        HRESULT hr = ((Call)vt[23])(app, want);
+    return SUCCEEDED(CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, iid, (void **)&app)) ? app : nullptr;
+}
+using RazerRouteCall = HRESULT(STDMETHODCALLTYPE *)(IUnknown *, wchar_t *);  // vtable 24 get, 23 set
+
+// Razer's route now, "" when the service does not answer.
+std::wstring razer_route() {
+    IUnknown *app = razer_app_service();
+    if (!app) return L"";
+    wchar_t now[260] = {};
+    bool ok = SUCCEEDED(((RazerRouteCall)(*(void ***)app)[24])(app, now));
+    app->Release();
+    return ok ? now : L"";
+}
+
+void sync_razer_route(const std::wstring &id) {
+    if (id.empty() || id.size() >= 260) return;
+    if (_wcsicmp(razer_route().c_str(), id.c_str()) != 0) {
+        IUnknown *app = razer_app_service();
+        if (!app) return;
+        wchar_t want[260] = {};
+        wcscpy_s(want, id.c_str());
+        HRESULT hr = ((RazerRouteCall)(*(void ***)app)[23])(app, want);
+        app->Release();
         fprintf(stderr, "openthx: Razer THX now plays to the same device (0x%08lx)\n", (unsigned long)hr);
     }
-    app->Release();
+    g_razer_route = id;
 }
 
 // RZTHXHelper.exe watches the audio sessions on the THX device and reports
@@ -836,6 +854,32 @@ int main(int argc, char **argv) {
                 std::lock_guard<std::mutex> g(st.lock);
                 st.outputs = outs;
                 def = st.default_output;
+            }
+            // Output device picked in Razer's app: openTHX takes it as its own
+            // pick, so both always play to the same device.
+            if (!audio.thx_id.empty() && !g_razer_route.empty()) {
+                std::wstring route = razer_route();
+                if (!route.empty() && _wcsicmp(route.c_str(), g_razer_route.c_str()) != 0) {
+                    g_razer_route = route;
+                    IMMDevice *dev = nullptr;
+                    std::string name;
+                    if (SUCCEEDED(en->GetDevice(route.c_str(), &dev))) {
+                        IPropertyStore *props = nullptr;
+                        PROPVARIANT pv;
+                        PropVariantInit(&pv);
+                        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props))) {
+                            if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name = narrow(pv.pwszVal);
+                            PropVariantClear(&pv);
+                            props->Release();
+                        }
+                        dev->Release();
+                    }
+                    if (std::find(outs.begin(), outs.end(), name) != outs.end()) {
+                        fprintf(stderr, "openthx: output picked in Razer THX: %s\n", name.c_str());
+                        preferred = name;
+                        write_file(join(profiles_dir, "output.txt"), Blob(name.begin(), name.end()));
+                    }
+                }
             }
             auto usable = outs;
             if (GetTickCount64() - failed_at < 3000) usable.erase(std::remove(usable.begin(), usable.end(), failed), usable.end());
