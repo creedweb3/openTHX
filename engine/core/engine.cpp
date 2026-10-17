@@ -443,6 +443,7 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
     mix_.resize((size_t)kBlock * 2);
     const float fade_step = (float)kBlock / (0.3f * 48000.0f);
     float in_peak = 0, out_peak = 0;
+    std::map<std::string, float> peaks;  // each app's input peak over this call, for the app list
     bool produced = false;
     for (;;) {
         size_t need = block_in_.size(), most = 0;
@@ -470,6 +471,7 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
                 if ((int)(i % channels) >= 2) surround_peak = std::max(surround_peak, fabsf(block_in_[i]));
             }
             block_peak = std::max(block_peak, pipe_peak);
+            if (p.get() != test_pipe_) peaks[p->exe] = std::max(peaks[p->exe], pipe_peak);
             if (p.get() != test_pipe_ && p->thx_channels == 0) {
                 if (pipe_peak == 0) continue;  // nothing heard yet: THX starts on the app's first sound
                 p->thx_channels = surround_peak > 0 || surround_pids_.count(p->pid) ? channels : 2;
@@ -542,6 +544,14 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
         std::lock_guard<std::mutex> g(st.lock);
         st.in_peak = in_peak;
         st.out_peak = out_peak;
+        // Per-app peaks decay over about 0.3 s; apps that stopped drop out.
+        std::map<std::string, float> next;
+        for (auto &p : pipes) {
+            if (p.get() == test_pipe_) continue;
+            auto old = st.app_peaks.find(p->exe);
+            next[p->exe] = std::max(peaks[p->exe], old == st.app_peaks.end() ? 0.0f : old->second * 0.9f);
+        }
+        st.app_peaks.swap(next);
     }
 }
 

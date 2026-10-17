@@ -67,8 +67,11 @@ std::string status_json(State &st) {
         std::string modes = "\"stereo\",\"spatial\"";
         if (g != st.games.end() && !g->second.imm.empty()) modes += ",\"IMM\"";
         if (g != st.games.end() && !g->second.com.empty()) modes += ",\"COM\"";
+        char peak[32];
+        auto k = st.app_peaks.find(a);
+        snprintf(peak, sizeof(peak), "%.4f", k == st.app_peaks.end() ? 0.0f : k->second);
         apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"title\":\"" +
-                json_escape(row.title) + "\",\"active\":" + (row.active ? "true" : "false") + ",\"mode\":\"" +
+                json_escape(row.title) + "\",\"active\":" + (row.active ? "true" : "false") + ",\"peak\":" + peak + ",\"mode\":\"" +
                 effective_mode(st, a) + "\",\"game\":\"" + json_escape(g == st.games.end() ? "" : g->second.name) +
                 "\",\"modes\":[" + modes + "]}";
     }

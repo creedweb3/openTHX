@@ -1262,7 +1262,7 @@ String modeLabel(String mode) => switch (mode) {
 
 /// Razer-style app list: stereo or THX Spatial for every app, plus the
 /// THX modes a game really has (the engine lists only those).
-class AppsPage extends StatelessWidget {
+class AppsPage extends StatefulWidget {
   const AppsPage({super.key, required this.engine});
 
   final EngineClient engine;
@@ -1270,51 +1270,155 @@ class AppsPage extends StatelessWidget {
   static const _order = [('stereo', 'stereo'), ('spatial', 'spatial'), ('IMM', 'environmental'), ('COM', 'competitive')];
 
   @override
-  Widget build(BuildContext context) {
+  State<AppsPage> createState() => _AppsPageState();
+}
+
+class _AppsPageState extends State<AppsPage> {
+  /// Whether the idle apps are shown; kept while the app runs.
+  static bool idleOpen = false;
+
+  Widget _row(BuildContext context, AppMode a, {required bool last}) {
     final p = Rice.of(context);
-    final st = engine.status;
-    return RiceBox(
-      title: 'application mixer',
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const Note("each app runs its own thx instance. games in thx's list also offer their game profiles."),
-        const SizedBox(height: 6),
-        for (final (i, a) in st.apps.indexed)
-          DashedRow(last: i == st.apps.length - 1, children: [
-            Container(
-              width: 26,
-              height: 26,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(border: Border.all(color: p.accent)),
-              child: Text(_appName(a).isEmpty ? '?' : _appName(a)[0], style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.accent)),
+    final engine = widget.engine;
+    return DashedRow(last: last, children: [
+      Container(
+        width: 26,
+        height: 26,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(border: Border.all(color: p.accent)),
+        child: Text(_appName(a).isEmpty ? '?' : _appName(a)[0], style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.accent)),
+      ),
+      const SizedBox(width: 12),
+      SizedBox(
+        width: 190,
+        child: Text(_appName(a),
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: a.active ? p.accent : p.fg, fontWeight: a.active ? FontWeight.w700 : FontWeight.w400)),
+      ),
+      SizedBox(width: 70, child: a.active ? MiniLevel(value: a.peak) : null),
+      Expanded(
+        child: Wrap(spacing: 6, runSpacing: 6, children: [
+          for (final (m, label) in AppsPage._order.where((m) => a.modes.contains(m.$1)))
+            RiceButton(
+              label: label,
+              selected: a.mode == m,
+              semanticLabel: '${_appName(a)} $label',
+              onPressed: () => engine.setAppMode(a.name, m),
             ),
-            const SizedBox(width: 12),
-            SizedBox(
-              width: 190,
-              child: Text(_appName(a),
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: a.active ? p.accent : p.fg, fontWeight: a.active ? FontWeight.w700 : FontWeight.w400)),
-            ),
-            SizedBox(width: 70, child: Note(a.active ? 'playing' : 'idle')),
-            Expanded(
-              child: Wrap(spacing: 6, runSpacing: 6, children: [
-                for (final (m, label) in _order.where((m) => a.modes.contains(m.$1)))
-                  RiceButton(
-                    label: label,
-                    selected: a.mode == m,
-                    semanticLabel: '${_appName(a)} $label',
-                    onPressed: () => engine.setAppMode(a.name, m),
-                  ),
+        ]),
+      ),
+      SizedBox(
+        width: 30,
+        child: a.active
+            ? null
+            : RiceButton(label: '×', quiet: true, size: const Size(30, 30), semanticLabel: 'Remove ${_appName(a)}', onPressed: () => engine.removeApp(a.name)),
+      ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = widget.engine.status;
+    final playing = st.apps.where((a) => a.active).toList();
+    final idle = st.apps.where((a) => !a.active).toList();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Note("each app runs its own thx instance. games in thx's list also offer their game profiles."),
+      const SizedBox(height: 12),
+      RiceBox(
+        title: 'playing',
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final (i, a) in playing.indexed) _row(context, a, last: i == playing.length - 1),
+          if (playing.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('nothing playing through openthx.')),
+        ]),
+      ),
+      if (idle.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FoldButton(label: 'idle · ${idle.length}', open: idleOpen, onPressed: () => setState(() => idleOpen = !idleOpen)),
+        ),
+        if (idleOpen) ...[
+          const SizedBox(height: 12),
+          Opacity(
+            opacity: 0.5,
+            child: RiceBox(
+              title: 'idle',
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                for (final (i, a) in idle.indexed) _row(context, a, last: i == idle.length - 1),
               ]),
             ),
-            SizedBox(
-              width: 30,
-              child: a.active
-                  ? null
-                  : RiceButton(label: '×', quiet: true, size: const Size(30, 30), semanticLabel: 'Remove ${_appName(a)}', onPressed: () => engine.removeApp(a.name)),
-            ),
-          ]),
-        if (st.apps.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('no apps yet. play something through openthx.')),
-      ]),
+          ),
+        ],
+      ],
+    ]);
+  }
+}
+
+/// A small level bar for one app: 8 cells lit from its peak (-60..0 dBFS).
+class MiniLevel extends StatelessWidget {
+  const MiniLevel({super.key, required this.value});
+
+  final double value;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    final db = 20 * math.log(math.max(value, 1e-5)) / math.ln10;
+    final lit = (((db + 60) / 60).clamp(0.0, 1.0) * 8).round();
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      for (var i = 0; i < 8; i++) ...[
+        Container(width: 4, height: 14, color: i < lit ? p.accent : p.line),
+        if (i < 7) const SizedBox(width: 1),
+      ],
+    ]);
+  }
+}
+
+/// A short square button with a chevron cell: shows or hides a section.
+class FoldButton extends StatefulWidget {
+  const FoldButton({super.key, required this.label, required this.open, required this.onPressed});
+
+  final String label;
+  final bool open;
+  final VoidCallback onPressed;
+
+  @override
+  State<FoldButton> createState() => _FoldButtonState();
+}
+
+class _FoldButtonState extends State<FoldButton> {
+  bool hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    final fg = hover ? p.bg : p.accent;
+    return Semantics(
+      button: true,
+      expanded: widget.open,
+      label: widget.label,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => hover = true),
+        onExit: (_) => setState(() => hover = false),
+        child: GestureDetector(
+          onTap: widget.onPressed,
+          child: Container(
+            height: 30,
+            decoration: BoxDecoration(color: hover ? p.accent : p.box, border: Border.all(color: p.accent)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: 28,
+                height: 28,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(border: Border(right: BorderSide(color: fg))),
+                child: RotatedBox(quarterTurns: widget.open ? 1 : 0, child: Icon(Icons.chevron_right, size: 16, color: fg)),
+              ),
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text(widget.label, style: TextStyle(fontSize: 12, color: fg))),
+            ]),
+          ),
+        ),
+      ),
     );
   }
 }

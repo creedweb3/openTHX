@@ -36,6 +36,7 @@ struct State {
     float app_volume = 1;
     std::string app_name;
     unsigned underruns = 0, glitches = 0;
+    std::map<std::string, float> app_peaks;  // each playing app's input peak, for the app list
     // Settings in use, mirrored for get_settings.
     Blob stream, device, comm;
     // Set by the control server, applied by the audio loop.

@@ -58,6 +58,7 @@ class EngineStatus {
               modes: (a['modes'] as List? ?? const []).cast<String>(),
               title: a['title'] as String? ?? '',
               active: a['active'] as bool? ?? false,
+              peak: (a['peak'] as num?)?.toDouble() ?? 0,
             ),
         ],
         settingsVersion: j['settings_version'] as int? ?? 0,
@@ -115,7 +116,7 @@ class EngineStatus {
 /// table "IMM" (THX Environmental Mode) / "COM" (THX Competitive Mode).
 class AppMode {
   const AppMode(
-      {required this.name, required this.mode, this.game = '', this.modes = const [], this.title = '', this.active = false});
+      {required this.name, required this.mode, this.game = '', this.modes = const [], this.title = '', this.active = false, this.peak = 0});
 
   final String name;
   final String mode;
@@ -125,6 +126,9 @@ class AppMode {
 
   /// Playing through openTHX now.
   final bool active;
+
+  /// Its input peak (0..1) over the last moments, 0 when not playing.
+  final double peak;
 
   /// The game's name when Razer's table lists this executable, else empty.
   final String game;
