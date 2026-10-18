@@ -167,8 +167,7 @@ void Engine::apply_settings(AppPipe &p) {
     std::string path, key;
     settings_for(p.exe, s, path, key, d, c);
     if (s.empty() || key == p.settings_key) return;
-    if (verbose || getenv("OPENTHX_DUMP")) fprintf(stderr, "openthx: %s: settings re-applied (%s)
-", p.exe.c_str(), key.substr(0, key.find('|')).c_str());
+    if (verbose || getenv("OPENTHX_DUMP")) fprintf(stderr, "openthx: %s: settings re-applied (%s)\n", p.exe.c_str(), key.substr(0, key.find('|')).c_str());
     p.settings_key = key;
     p.stream_path = path;
     p.thx->set_settings(s, d, c);
