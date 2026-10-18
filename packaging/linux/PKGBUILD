@@ -1,0 +1,66 @@
+# Maintainer: openTHX
+# Local package built from the tarball packaging/linux/make_tarball.sh makes
+# (it contains Razer's RZTHXHPAPO.dll: personal use, never redistribute).
+#
+#   packaging/linux/make_tarball.sh
+#   cp dist/openTHX-linux-x86_64.tar.gz packaging/linux/ && cd packaging/linux && makepkg -si
+#   openthx-setup        # once per user: the Wine prefix with the DLL
+pkgname=openthx
+pkgver=0.3
+pkgrel=1
+pkgdesc='THX Spatial Audio for headphones on PipeWire (engine, Wine host, app)'
+arch=('x86_64')
+license=('custom')
+depends=('wine' 'pipewire' 'wireplumber' 'pipewire-pulse' 'jq' 'libnotify')
+optdepends=('rofi: openthx-ctl pick' 'realtime-privileges: real-time scheduling for the engine')
+options=('!strip' '!debug')
+install=openthx.install
+source=("openTHX-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "$srcdir/openTHX"
+    local o="$pkgdir/opt/openthx"
+    install -dm755 "$o"
+    # Same layout as the tarball, so setup.sh (--prefix-only) finds the DLL and the host.
+    cp -a engine thx app profiles packaging docs "$o/"
+    install -Dm644 README.txt "$o/README.txt"
+    chmod -R u+w,go-w "$o"
+
+    install -Dm755 /dev/stdin "$pkgdir/usr/bin/openthx" <<'WRAP'
+#!/bin/sh
+# Per-user openTHX folder: the engine is linked from /opt/openthx, the
+# profiles are a writable copy (the engine and the app write into them).
+root=$HOME/.config/openthx
+mkdir -p "$root"
+ln -sfn /opt/openthx/engine "$root/engine"
+if [ ! -d "$root/profiles" ]; then
+    cp -R /opt/openthx/profiles "$root/profiles"
+    chmod -R u+w "$root/profiles"
+fi
+[ "$1" = --prepare ] && exit 0   # used by the systemd unit
+export OPENTHX_ROOT=$root
+exec /opt/openthx/app/openthx "$@"
+WRAP
+
+    install -Dm755 /dev/stdin "$pkgdir/usr/bin/openthx-setup" <<'SETUP'
+#!/bin/sh
+# One-time per-user step: the Wine prefix with RZTHXHPAPO.dll. Other setup.sh
+# options pass through: openthx-setup --check, --dry-run, ...
+[ $# -gt 0 ] || set -- --prefix-only
+exec /opt/openthx/packaging/linux/setup.sh "$@"
+SETUP
+    # openthx-ctl reads control.token from the per-user profiles folder.
+    sed 's|\$HOME/.local/opt/openthx/profiles|$HOME/.config/openthx/profiles|' \
+        packaging/linux/openthx-ctl | install -Dm755 /dev/stdin "$pkgdir/usr/bin/openthx-ctl"
+    install -Dm755 packaging/linux/openthx-icon "$pkgdir/usr/bin/openthx-icon"
+
+    sed 's|^Exec=.*|Exec=openthx|' packaging/linux/openthx.desktop |
+        install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/openthx.desktop"
+
+    # Per-user profiles folder; /usr/bin/openthx --prepare creates it first.
+    sed -e 's|^WorkingDirectory=.*|WorkingDirectory=%h|' \
+        -e 's|^ExecStart=.*|ExecStartPre=/usr/bin/openthx --prepare\nExecStart=/opt/openthx/engine/linux/openthx-engine --profiles %h/.config/openthx/profiles|' \
+        packaging/linux/openthx-engine.service |
+        install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/openthx-engine.service"
+}

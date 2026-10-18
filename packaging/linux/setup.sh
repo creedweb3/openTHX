@@ -9,6 +9,8 @@
 #
 #   packaging/linux/setup.sh [install] [options]
 #   packaging/linux/setup.sh uninstall [--dry-run] [--yes]
+#   packaging/linux/setup.sh --prefix-only   only the per-user Wine prefix with the
+#                                        DLL (what the openthx package needs)
 #   packaging/linux/setup.sh --check     report each requirement (✓ / ✗) and
 #                                        change nothing; exit 1 if one is missing
 #
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
     case $1 in
         install | uninstall) action=$1 ;;
         --check) action=check ;;
+        --prefix-only) action=prefix ;;
         --import) import=${2:?--import needs a folder}; shift ;;
         --dll) dll=${2:?--dll needs a file}; shift ;;
         --thxhost) thxhost=${2:?--thxhost needs a file}; shift ;;
@@ -50,6 +53,9 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# Unpacked tarball or package: the Flutter bundle is app/ (openthx inside).
+[ -n "$bundle" ] || [ ! -x "$repo/app/openthx" ] || bundle=$repo/app
 
 say() { printf '\033[1m:: %s\033[0m\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
@@ -508,8 +514,17 @@ uninstall_all() {
     note "restart pipewire-pulse (or log out) to drop the upmix drop-in"
 }
 
+prefix_only() {
+    changed=0
+    check_system
+    find_sources
+    step_wine
+    say "done"
+}
+
 case $action in
     check) check_all ;;
+    prefix) prefix_only ;;
     install) install_all ;;
     uninstall) uninstall_all ;;
 esac

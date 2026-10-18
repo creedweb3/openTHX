@@ -99,6 +99,30 @@ after one confirm, runs `setup.sh install --yes` in a terminal (kitty, foot,
 alacritty, wezterm, konsole or xterm; `$TERMINAL` first) to fix only what is
 missing. Rice entries stay manual: setup prints the lines to add.
 
+## Package
+
+Build both from the finished tree (engine, Wine host, DLL and Flutter bundle
+built; they contain Razer's DLL, so keep them to yourself). Output goes to
+`dist/`.
+
+```sh
+packaging/linux/make_tarball.sh      # dist/openTHX-linux-x86_64.tar.gz
+```
+
+- **Tarball + setup.sh**: unpack it on the Arch machine and run
+  `./packaging/linux/setup.sh` (the same install as above, into
+  `~/.local/opt/openthx`, without building anything).
+- **Arch package**: put the tarball next to the PKGBUILD and build as a normal
+  user: `cp dist/openTHX-linux-x86_64.tar.gz packaging/linux/ &&
+  cd packaging/linux && makepkg -si` (or `pacman -U openthx-0.3-1-x86_64.pkg.tar.zst`).
+  It installs to `/opt/openthx` with `openthx`, `openthx-ctl`, `openthx-icon`,
+  `openthx-setup`, a desktop entry and the systemd user unit. Then, as your
+  user, once: `openthx-setup` (the Wine prefix with the DLL), and optionally
+  `systemctl --user enable --now openthx-engine`. Your profiles live in
+  `~/.config/openthx/profiles` (copied from the package on first start).
+  The package does not touch the PipeWire drop-ins or the realtime group:
+  run `setup.sh` from the tarball for those.
+
 ## Update
 
 ```bash

@@ -1,0 +1,18 @@
+post_install() {
+    cat <<'MSG'
+openTHX: one-time step per user, as that user (not root):
+
+    openthx-setup
+
+It makes the Wine prefix with your RZTHXHPAPO.dll. Then start openthx, and
+for the engine at every login:
+
+    systemctl --user enable --now openthx-engine.service
+
+Realtime scheduling: sudo gpasswd -a $USER realtime (needs realtime-privileges).
+MSG
+}
+
+post_upgrade() {
+    systemctl --global daemon-reload >/dev/null 2>&1 || true
+}
