@@ -102,6 +102,7 @@ private:
     bool loaded_ = false, ready_ = false, failed_ = false;
     int channels_ = 0, frames_ = 0;
     std::vector<float> waiting_;  // blocks that came before THX had started
+    int force_wait_ = -1;         // OPENTHX_WAIT_BLOCKS (tests): queue this many blocks as if THX were still starting
     std::vector<uint8_t> reply_;
 };
 

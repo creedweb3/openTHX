@@ -59,6 +59,7 @@ int main(int argc, char **argv) {
 
     const char *exe = getenv("OPENTHX_THXHOST");
     ThxHost host;
+    host.async = getenv("OPENTHX_ASYNC") != nullptr;  // tests: the engine's way (START not waited for)
     double t0 = now_us();
     if (!host.spawn({"wine", exe ? exe : "./openthx-thxhost.exe"}, kDll, false)) return 1;
     fprintf(stderr, "host: up in %.0f ms, DLL sha256 %02x%02x%02x%02x..., MXCSR %04x, cpuid1.ecx %08x, cpuid7.ebx %08x, XCR0 %x\n",

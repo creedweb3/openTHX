@@ -242,6 +242,13 @@ bool ThxRemote::start(int in_channels, int frames) {
 
 void ThxRemote::process(const float *in, float *out) {
     size_t n = (size_t)frames_ * channels_;
+    if (force_wait_ < 0) force_wait_ = getenv("OPENTHX_WAIT_BLOCKS") ? atoi(getenv("OPENTHX_WAIT_BLOCKS")) : 0;
+    if (force_wait_ > 0) {  // tests: a long start, with these blocks waiting
+        force_wait_--;
+        waiting_.insert(waiting_.end(), in, in + n);
+        memset(out, 0, (size_t)frames_ * 2 * sizeof(float));
+        return;
+    }
     if (!ready_ && !failed_) {
         host_.poll();
         ready_ = host_.started(id_, start_ms);
