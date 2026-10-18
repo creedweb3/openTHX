@@ -21,8 +21,12 @@ if [ ! -d "$WINEPREFIX/drive_c/windows/system32" ]; then
     wineserver -w
 fi
 cp "$dll" "$WINEPREFIX/drive_c/windows/system32/RZTHXHPAPO.dll"
+ls -la "$WINEPREFIX/drive_c/windows/system32/RZTHXHPAPO.dll" "$WINEPREFIX/drive_c/windows/"
 wineserver -p
 mkdir -p out
+echo "== loader trace of one case (out/trace.log):"
+WINEDEBUG=+loaddll,+module wine test_offline.exe in/loud_noise.f32 2 out/trace.f32 device.pb device.pb comm.pb >/dev/null 2>out/trace.log
+grep -i "RZTHX\|err:\|warn:module" out/trace.log | head -12
 pass=0 fail=0
 
 want_hash() { tr -d '\r' < ref/hashes.txt | grep "^$1 " | awk '{print ($3 != "") ? $3 : $2}'; }

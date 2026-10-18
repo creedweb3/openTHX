@@ -44,6 +44,8 @@ jobs:
           w.close()
           EOF
           cd tools/macos && swiftc -O tap_spike.swift -o tap_spike -framework CoreAudio -framework AudioToolbox
+          # Capturing another process needs the user's consent (TCC), which a runner cannot give: expected to
+          # report FAIL here; the real check is on a Mac with a user (docs/MACOS_PORT.md M0).
           ./tap_spike /tmp/tone.wav || echo "TAP_FAILED=1" >> $GITHUB_ENV
       - name: Rosetta
         if: runner.arch == 'ARM64'
