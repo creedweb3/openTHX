@@ -112,3 +112,31 @@ with Homebrew, and run S1-mac, C1 and even C2 headless with a virtual
 device. Listening tests and Bluetooth need a real Mac in hand. The plan
 is: develop here, build and run the offline tests in Actions on each push
 to `macos`, and do the live tests on the user's Mac when there is one.
+
+## Result of spike M0 (2026-10-18): the DLL is byte-exact on Apple Silicon
+
+GitHub's macOS runners (macos-14 = 14.8, macos-15 = 15.7, "Apple M2 Pro
+(Virtual)"), Wine 11.18 from Gcenx's macOS_Wine_builds under Rosetta 2
+(Homebrew's wine-stable cask is disabled by Gatekeeper since 2026-09), the
+reference kit as the private release asset `kit-mac`, run by
+.github/workflows/macos-spike.yml and tools/macos/spike_wine.sh:
+
+| | macOS 14 | macOS 15 |
+|---|---|---|
+| L0: Windows test_offline.exe under Wine, 8 cases (2 signals x crisp, stereo, spatial, IMM) | 8/8 equal to Windows | 8/8 |
+| L1: native test_offline_remote (clang on macOS) + openthx-thxhost.exe under Wine | 8/8 equal | 8/8 |
+| Host start | 470-620 ms | same |
+| What the DLL sees | SHA-256 64eebc3c, MXCSR 1f80, cpuid1.ecx 0298220f, cpuid7.ebx 0, XCR0 0 (no AVX under Rosetta) | same |
+
+So the CPU-path worry of section 3 does not bite: with no AVX the DLL's
+IPP takes its SSE path and still renders the same bits as the Windows
+reference on this PC. The engine core and the Wine client compile on
+macOS with two small fallbacks (pipe2, MSG_NOSIGNAL).
+
+The per-process capture spike (tools/macos/tap_spike.swift) cannot pass on
+a runner: a process tap needs the user's one-time "audio capture" consent
+and there is no one to click. afplay plays to BlackHole there and the tap
+reports its process as "playing to a device", so the API works; the
+capture itself gets checked on the first real Mac. Plan: build M1 and M2
+against the tap API, with the virtual-device fallback (BlackHole) as the
+path that runners can exercise end to end.
