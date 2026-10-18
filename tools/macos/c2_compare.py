@@ -28,24 +28,36 @@ r0, n0 = first_sound(rec), first_sound(ren)
 if n0 >= len(ren):
     print("the render is silent")
     sys.exit(1)
-probe = ren[n0:n0 + 9600]
+# Align on a probe 1 s into the render (the first blocks may suffer the
+# start-up), then compare everything from the render's first sound.
+at = n0 + 2 * 48000
+probe = ren[at:at + 9600]
 found = None
-for off in range(max(0, r0 - 2 * 96000), min(len(rec) - len(probe), r0 + 2 * 96000), 2):
+for off in range(max(0, r0 - 2 * 96000), min(len(rec) - len(probe), r0 + 4 * 96000), 2):
     if rec[off:off + len(probe)] == probe:
-        found = off
+        found = off - (at - n0)
         break
-if found is None:
+if found is None or found < 0:
     print(f"no match: recording's first sound at frame {r0 // 2}, render's at {n0 // 2}")
     sys.exit(1)
 tail = ren[n0:]
 got = rec[found:found + len(tail)]
-same = sum(1 for i in range(0, min(len(got), len(tail)), 2) if got[i] == tail[i] and got[i + 1] == tail[i + 1])
 frames = len(tail) // 2
 if len(got) < len(tail):
     print(f"recording too short: {len(got) // 2} of {frames} frames")
     sys.exit(1)
-if same == frames:
+bad = [i // 2 for i in range(0, len(tail), 2) if got[i] != tail[i] or got[i + 1] != tail[i + 1]]
+if not bad:
     print(f"equal ({frames} frames), offset {found // 2 - r0 // 2:+d} frames from the first sound")
     sys.exit(0)
-print(f"differs ({frames - same} of {frames} frames differ)")
+runs = []
+start = prev = bad[0]
+for f in bad[1:]:
+    if f != prev + 1:
+        runs.append((start, prev))
+        start = f
+    prev = f
+runs.append((start, prev))
+print(f"differs ({len(bad)} of {frames} frames differ; first at {bad[0]}, {len(runs)} runs: " +
+      ", ".join(f"{a}-{b}" for a, b in runs[:6]) + (" ..." if len(runs) > 6 else "") + ")")
 sys.exit(1)

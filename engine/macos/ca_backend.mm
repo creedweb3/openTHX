@@ -147,6 +147,12 @@ bool CaAudio::start(const std::string &out, const std::string &sink, Capture cap
         fprintf(stderr, "openthx: no output device for the headphones\n");
         return false;
     }
+    {   // 480-frame IO buffers on both devices: one 10 ms block per cycle
+        AudioObjectPropertyAddress a = {kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        UInt32 frames = kBlock;
+        AudioObjectSetPropertyData(sink_.id, &a, 0, nullptr, sizeof(frames), &frames);
+        AudioObjectSetPropertyData(hp_.id, &a, 0, nullptr, sizeof(frames), &frames);
+    }
     if (!open_output(hp_.id, rate_hz)) return false;
     set_output(false);
     if (capture == Capture::mix) {
@@ -275,13 +281,13 @@ void CaAudio::render(float *dst, uint32_t n) {
     size_t want = (size_t)n * 2, have = out.size();
     if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
     if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
-    if (!primed_ && have >= want + (size_t)out_block * 2) {
+    if (!primed_ && have >= want + (size_t)out_block * 2 * 4) {  // four blocks ahead (40 ms) before playing
         primed_ = true;
         if (short_at_ && frames_ - short_at_ < (uint64_t)out_rate / 5) underruns.fetch_add(1, std::memory_order_relaxed);
         short_at_ = 0;
     }
-    if (primed_ && have > want + (size_t)out_block * 2 * 10) {  // > 100 ms queued: the clocks parted
-        out.pop(nullptr, have - want - (size_t)out_block * 2 * 2);
+    if (primed_ && have > want + (size_t)out_block * 2 * 20) {  // > 200 ms queued: the clocks parted
+        out.pop(nullptr, have - want - (size_t)out_block * 2 * 4);
         glitches.fetch_add(1, std::memory_order_relaxed);
     }
     size_t got = primed_ ? out.pop(dst, want) : 0;
