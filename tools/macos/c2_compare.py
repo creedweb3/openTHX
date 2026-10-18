@@ -16,6 +16,9 @@ def load(path):
     a = array.array("I")
     with open(path, "rb") as f:
         a.frombytes(f.read())
+    for i, v in enumerate(a):  # -0.0 is +0.0 after the engine's mix (0 + x * 1), as l4_compare.py
+        if v == 0x80000000:
+            a[i] = 0
     return a
 
 

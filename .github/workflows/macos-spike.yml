@@ -83,4 +83,5 @@ jobs:
             /tmp/c2.log
             /tmp/c2/*.log
             /tmp/c2/*.rec.f32
+            /tmp/c2/*.thx_*.f32
           if-no-files-found: ignore

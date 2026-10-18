@@ -25,7 +25,8 @@ tick() { sed -n 's/.*first at tick \([0-9]*\).*/\1/p' "$1"; }
 
 for mode in stereo spatial; do
     echo "system=$mode" > "$work/profiles/apps.txt"
-    "$repo/engine/macos/openthx-engine" --profiles "$work/profiles" --out "BlackHole 2ch" --sink "BlackHole 16ch" --capture mix \
+    mkdir -p "$work/dump"
+    OPENTHX_DUMP="$work/dump" "$repo/engine/macos/openthx-engine" --profiles "$work/profiles" --out "BlackHole 2ch" --sink "BlackHole 16ch" --capture mix \
         --thxhost "$kit/openthx-thxhost.exe" </dev/null >"$work/engine.$mode.log" 2>&1 &
     eng=$!
     for i in $(seq 100); do grep -q "control on" "$work/engine.$mode.log" && break; sleep 0.1; done
@@ -43,6 +44,13 @@ for mode in stereo spatial; do
     grep -E "underrun|glitch|playing|THX instance|stats" "$work/engine.$mode.log" | tail -4 | sed 's/^/   /'
     r=$(python3 "$here/c2_compare.py" "$work/$mode.rec.f32" "$kit/l4/out/$signal.$mode.f32")
     if [ $? = 0 ]; then pass=$((pass+1)); echo "PASS $signal $mode: $r"; else fail=$((fail+1)); echo "FAIL $signal $mode: $r"; fi
+    # THX's own input and output inside the engine (OPENTHX_DUMP), against the source and the render.
+    dump=$(ls -t "$work/dump/"*.in.f32 2>/dev/null | head -1)
+    if [ -n "$dump" ]; then
+        mv "$dump" "$work/$mode.thx_in.f32"; mv "${dump%.in.f32}.out.f32" "$work/$mode.thx_out.f32"
+        echo "   thx in vs source: $(python3 "$here/c2_compare.py" "$work/$mode.thx_in.f32" "$file" 2>&1)"
+        echo "   thx out vs render: $(python3 "$here/c2_compare.py" "$work/$mode.thx_out.f32" "$kit/l4/out/$signal.$mode.f32" 2>&1)"
+    fi
 done
 [ -n "${C2_KEEP:-}" ] && cp -r "$work/." "$C2_KEEP"
 rm -rf "$work"
