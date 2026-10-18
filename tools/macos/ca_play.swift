@@ -50,7 +50,8 @@ final class PlayState {
     var tail = 0
 }
 let state = PlayState()
-var cb = AURenderCallbackStruct(inputProc: { (_, _, ts, _, frames, io) -> OSStatus in
+func renderProc(_ ref: UnsafeMutableRawPointer, _ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>, _ ts: UnsafePointer<AudioTimeStamp>,
+                _ bus: UInt32, _ frames: UInt32, _ io: UnsafeMutablePointer<AudioBufferList>?) -> OSStatus {
     let buf = io!.pointee.mBuffers
     let dst = buf.mData!.assumingMemoryBound(to: Float.self)
     let n = Int(frames)
@@ -72,7 +73,8 @@ var cb = AURenderCallbackStruct(inputProc: { (_, _, ts, _, frames, io) -> OSStat
         if state.tail >= 48000 / 3 { state.done = true }
     }
     return noErr
-}, inputProcRefCon: nil)
+}
+var cb = AURenderCallbackStruct(inputProc: renderProc, inputProcRefCon: nil)
 AudioUnitSetProperty(unit!, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Global, 0, &cb, UInt32(MemoryLayout<AURenderCallbackStruct>.size))
 guard AudioUnitInitialize(unit!) == noErr, AudioOutputUnitStart(unit!) == noErr else { print("output unit did not start"); exit(1) }
 while !state.done { Thread.sleep(forTimeInterval: 0.05) }
