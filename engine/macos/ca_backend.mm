@@ -336,8 +336,24 @@ void CaAudio::on_input(Tap *t, const AudioBufferList *in, const AudioTimeStamp *
         for (int c = 0; c < kChannels; c++) scratch_[f * kChannels + c] = c < ch ? src[f * ch + c] : 0.0f;
     uint64_t pos = (uint64_t)when->mSampleTime;
     static const std::vector<float> zeros((size_t)kBlock * kChannels, 0.0f);
-    if (t->next != UINT64_MAX && pos > t->next && pos - t->next < (uint64_t)kRate) {
-        // A skipped cycle: silence for the frames that never came, so the timing holds.
+    const float *data = scratch_.data();
+    const uint32_t cycle = n;  // the whole cycle, for the next timestamp
+    if (t->next == UINT64_MAX) {
+        // The app's blocks start at its first sound, as the Windows capture
+        // (and an offline render) sees it: THX cuts the same 10 ms blocks.
+        // Leading silence is dropped; a cycle with no sound at all is skipped.
+        uint32_t first = n;
+        for (uint32_t f = 0; f < n && first == n; f++)
+            for (int c = 0; c < kChannels; c++)
+                if (scratch_[f * kChannels + c] != 0.0f) {
+                    first = f;
+                    break;
+                }
+        if (first == n) return;
+        data += (size_t)first * kChannels;
+        n -= first;
+    } else if (pos > t->next && (pos - t->next) % cycle == 0 && pos - t->next < (uint64_t)kRate) {
+        // Whole cycles the HAL skipped: silence for the frames that never came, so the timing holds.
         size_t gap = (size_t)(pos - t->next);
         input_gaps.fetch_add(1, std::memory_order_relaxed);
         input_gap_frames.fetch_add((unsigned)gap, std::memory_order_relaxed);
@@ -346,15 +362,9 @@ void CaAudio::on_input(Tap *t, const AudioBufferList *in, const AudioTimeStamp *
             if (!t->ring.push(zeros.data(), k * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);
             gap -= k;
         }
-        t->next = pos;
-    }
-    if (t->next != pos) {
-        int64_t off = t->next == UINT64_MAX ? (int64_t)pos : (int64_t)(pos - t->next);
-        size_t pad = (size_t)(((off % kBlock) + kBlock) % kBlock) * kChannels;
-        if (!t->ring.push(zeros.data(), pad)) glitches.fetch_add(1, std::memory_order_relaxed);
-    }
-    t->next = pos + n;
-    if (!t->ring.push(scratch_.data(), (size_t)n * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);
+    }  // any other timestamp jitter: the data is contiguous, append it as it comes
+    t->next = pos + cycle;
+    if (!t->ring.push(data, (size_t)n * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);
     wake();
 }
 
