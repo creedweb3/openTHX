@@ -42,9 +42,10 @@ jobs:
         run: softwareupdate --install-rosetta --agree-to-license || true
       - name: Wine
         run: |
-          brew install --cask --no-quarantine wine-stable 2>&1 | tail -3
-          which wine wine64 || ls /Applications/Wine*.app/Contents/Resources/wine/bin || true
-          echo "/Applications/Wine Stable.app/Contents/Resources/wine/bin" >> $GITHUB_PATH
+          brew install --cask wine-stable 2>&1 | tail -3
+          ls /Applications/ | grep -i wine || true
+          bin=$(ls -d /Applications/Wine*.app/Contents/Resources/wine/bin 2>/dev/null | head -1)
+          echo "wine bin: $bin"; ls "$bin" | head; echo "$bin" >> $GITHUB_PATH
       - name: Reference kit
         env:
           GH_TOKEN: ${{ github.token }}

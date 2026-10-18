@@ -26,6 +26,14 @@ func pid2object(_ pid: pid_t) -> AudioObjectID {
     return obj
 }
 
+func processIsRunningOutput(_ obj: AudioObjectID) -> Bool {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningOutput,
+                                          mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var v: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    return AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &v) == noErr && v != 0
+}
+
 func defaultOutputUID() -> String {
     var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                           mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -43,7 +51,8 @@ func defaultOutputUID() -> String {
 let args = CommandLine.arguments
 guard args.count > 1 else { print("usage: tap_spike <wav>"); exit(2) }
 if #available(macOS 14.2, *) {
-    print("default output: \(defaultOutputUID())")
+    let outUID = defaultOutputUID()
+    print("default output: \(outUID)")
     let player = Process()
     player.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
     player.arguments = [args[1]]
@@ -51,7 +60,7 @@ if #available(macOS 14.2, *) {
     Thread.sleep(forTimeInterval: 0.7)
     let pid = player.processIdentifier
     let obj = pid2object(pid)
-    print("afplay pid \(pid) -> process object \(obj)")
+    print("afplay pid \(pid) -> process object \(obj), running: \(player.isRunning), playing to a device: \(processIsRunningOutput(obj))")
 
     let desc = CATapDescription(stereoMixdownOfProcesses: [obj])
     desc.uuid = UUID()
@@ -66,6 +75,9 @@ if #available(macOS 14.2, *) {
         kAudioAggregateDeviceUIDKey: "openthx-tap-spike-\(UUID().uuidString)",
         kAudioAggregateDeviceIsPrivateKey: true,
         kAudioAggregateDeviceTapAutoStartKey: true,
+        // The default output device gives the aggregate its clock (Apple's AudioCap sample does the same).
+        kAudioAggregateDeviceMainSubDeviceKey: outUID,
+        kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outUID]],
         kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: desc.uuid.uuidString, kAudioSubTapDriftCompensationKey: false]],
     ]
     var agg = AudioObjectID(kAudioObjectUnknown)
@@ -90,6 +102,7 @@ if #available(macOS 14.2, *) {
     }, "io proc")
     check(AudioDeviceStart(agg, procID), "start aggregate device")
     Thread.sleep(forTimeInterval: 2.0)
+    print("after 2 s: afplay running \(player.isRunning), playing to a device: \(processIsRunningOutput(obj))")
     AudioDeviceStop(agg, procID)
     AudioDeviceDestroyIOProcID(agg, procID!)
     AudioHardwareDestroyAggregateDevice(agg)
