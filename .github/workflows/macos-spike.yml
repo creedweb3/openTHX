@@ -82,4 +82,5 @@ jobs:
             /tmp/kit-mac/out/*.log
             /tmp/c2.log
             /tmp/c2/*.log
+            /tmp/c2/*.rec.f32
           if-no-files-found: ignore
