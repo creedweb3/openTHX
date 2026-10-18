@@ -43,6 +43,9 @@ guard AudioUnitSetProperty(unit!, kAudioUnitProperty_StreamFormat, kAudioUnitSco
 }
 
 final class PlayState {
+    var samples: [Float] = []
+    var channels = 2
+    var totalFrames = 0
     var pos = 0           // frames of the file sent
     var started = false
     var firstTick: Double = -1
@@ -50,31 +53,37 @@ final class PlayState {
     var tail = 0
 }
 let state = PlayState()
+state.samples = samples
+state.channels = channels
+state.totalFrames = totalFrames
+// Only its refCon, no top-level variable: a C callback cannot capture.
 func renderProc(_ ref: UnsafeMutableRawPointer, _ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>, _ ts: UnsafePointer<AudioTimeStamp>,
                 _ bus: UInt32, _ frames: UInt32, _ io: UnsafeMutablePointer<AudioBufferList>?) -> OSStatus {
+    let st = Unmanaged<PlayState>.fromOpaque(ref).takeUnretainedValue()
+    let ch = st.channels
     let buf = io!.pointee.mBuffers
     let dst = buf.mData!.assumingMemoryBound(to: Float.self)
     let n = Int(frames)
-    memset(dst, 0, n * channels * 4)
+    memset(dst, 0, n * ch * 4)
     let tick = ts.pointee.mSampleTime
-    if !state.started {
+    if !st.started {
         if tick.truncatingRemainder(dividingBy: 480) != 0 { return noErr }  // wait for the grid
-        state.started = true
-        state.firstTick = tick
+        st.started = true
+        st.firstTick = tick
     }
-    if state.pos < totalFrames {
-        let m = min(n, totalFrames - state.pos)
-        samples.withUnsafeBufferPointer { p in
-            memcpy(dst, p.baseAddress! + state.pos * channels, m * channels * 4)
+    if st.pos < st.totalFrames {
+        let m = min(n, st.totalFrames - st.pos)
+        st.samples.withUnsafeBufferPointer { p in
+            memcpy(dst, p.baseAddress! + st.pos * ch, m * ch * 4)
         }
-        state.pos += m
+        st.pos += m
     } else {
-        state.tail += n
-        if state.tail >= 48000 / 3 { state.done = true }
+        st.tail += n
+        if st.tail >= 48000 / 3 { st.done = true }
     }
     return noErr
 }
-var cb = AURenderCallbackStruct(inputProc: renderProc, inputProcRefCon: nil)
+var cb = AURenderCallbackStruct(inputProc: renderProc, inputProcRefCon: Unmanaged.passUnretained(state).toOpaque())
 AudioUnitSetProperty(unit!, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Global, 0, &cb, UInt32(MemoryLayout<AURenderCallbackStruct>.size))
 guard AudioUnitInitialize(unit!) == noErr, AudioOutputUnitStart(unit!) == noErr else { print("output unit did not start"); exit(1) }
 while !state.done { Thread.sleep(forTimeInterval: 0.05) }
