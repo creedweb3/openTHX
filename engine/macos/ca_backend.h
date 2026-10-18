@@ -75,6 +75,9 @@ public:
     int out_block = kBlock;
     int wake_fd = -1;  // read end of the wake pipe
     std::atomic<unsigned> underruns{0}, glitches{0};
+    // Input cycles the HAL skipped (the sample time jumped): their frames
+    // are filled with silence so the timing holds; counted for the stats.
+    std::atomic<unsigned> input_gaps{0}, input_gap_frames{0};
     std::atomic<uint32_t> rate{0}, quantum{0};
     std::atomic<int> data_priority{-1};
     std::atomic<size_t> queued_min{SIZE_MAX}, queued_max{0};

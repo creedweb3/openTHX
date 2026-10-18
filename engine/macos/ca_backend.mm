@@ -149,8 +149,9 @@ bool CaAudio::start(const std::string &out, const std::string &sink, Capture cap
     }
     {   // 480-frame IO buffers on both devices: one 10 ms block per cycle
         AudioObjectPropertyAddress a = {kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-        UInt32 frames = kBlock;
+        UInt32 frames = kBlock * 4;  // the virtual device: 40 ms per cycle, slack for the capture side
         AudioObjectSetPropertyData(sink_.id, &a, 0, nullptr, sizeof(frames), &frames);
+        frames = kBlock;
         AudioObjectSetPropertyData(hp_.id, &a, 0, nullptr, sizeof(frames), &frames);
     }
     if (!open_output(hp_.id, rate_hz)) return false;
@@ -334,10 +335,22 @@ void CaAudio::on_input(Tap *t, const AudioBufferList *in, const AudioTimeStamp *
     for (uint32_t f = 0; f < n; f++)
         for (int c = 0; c < kChannels; c++) scratch_[f * kChannels + c] = c < ch ? src[f * ch + c] : 0.0f;
     uint64_t pos = (uint64_t)when->mSampleTime;
+    static const std::vector<float> zeros((size_t)kBlock * kChannels, 0.0f);
+    if (t->next != UINT64_MAX && pos > t->next && pos - t->next < (uint64_t)kRate) {
+        // A skipped cycle: silence for the frames that never came, so the timing holds.
+        size_t gap = (size_t)(pos - t->next);
+        input_gaps.fetch_add(1, std::memory_order_relaxed);
+        input_gap_frames.fetch_add((unsigned)gap, std::memory_order_relaxed);
+        while (gap) {
+            size_t k = std::min(gap, (size_t)kBlock);
+            if (!t->ring.push(zeros.data(), k * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);
+            gap -= k;
+        }
+        t->next = pos;
+    }
     if (t->next != pos) {
         int64_t off = t->next == UINT64_MAX ? (int64_t)pos : (int64_t)(pos - t->next);
         size_t pad = (size_t)(((off % kBlock) + kBlock) % kBlock) * kChannels;
-        static const std::vector<float> zeros((size_t)kBlock * kChannels, 0.0f);
         if (!t->ring.push(zeros.data(), pad)) glitches.fetch_add(1, std::memory_order_relaxed);
     }
     t->next = pos + n;
