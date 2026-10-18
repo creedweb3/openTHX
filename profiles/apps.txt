@@ -18,6 +18,7 @@ TIDALPlayer.exe=stereo
 Telegram.exe=spatial
 VALORANT-Win64-Shipping.exe=COM
 WDC.exe=spatial
+brave=spatial
 brave.exe=spatial
 claude.exe=spatial
 python.exe=spatial
