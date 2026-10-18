@@ -51,7 +51,17 @@ ThxHost::~ThxHost() {
 
 bool ThxHost::spawn(const std::vector<std::string> &argv, const std::string &dll, bool verbose) {
     int in[2], out[2];
-    if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC)) return false;
+    auto cloexec_pipe = [](int fd[2]) {  // pipe2 is Linux only; macOS gets pipe + FD_CLOEXEC
+#ifdef __linux__
+        return pipe2(fd, O_CLOEXEC);
+#else
+        if (pipe(fd)) return -1;
+        fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+        fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+        return 0;
+#endif
+    };
+    if (cloexec_pipe(in) || cloexec_pipe(out)) return false;
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, in[0], 0);

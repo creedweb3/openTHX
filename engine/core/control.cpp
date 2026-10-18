@@ -23,7 +23,11 @@ constexpr int kSendFlags = 0;
 #include <unistd.h>
 using SOCKET = int;
 constexpr SOCKET INVALID_SOCKET = -1;
+#ifdef MSG_NOSIGNAL
 constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+constexpr int kSendFlags = 0;  // macOS: SO_NOSIGPIPE on the socket instead (below)
+#endif
 inline int closesocket(SOCKET s) { return close(s); }
 #endif
 
@@ -150,6 +154,12 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
         if (select((int)srv + 1, &rs, nullptr, nullptr, &tv) <= 0) continue;
         SOCKET c = accept(srv, nullptr, nullptr);
         if (c == INVALID_SOCKET) continue;
+#ifdef SO_NOSIGPIPE
+        {
+            int one = 1;
+            setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+        }
+#endif
         std::string buf;
         uint64_t last = 0, opened = now_ms();
         bool authed = false;  // after the token line; nothing is served or run before it

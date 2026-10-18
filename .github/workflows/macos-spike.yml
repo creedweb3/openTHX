@@ -1,0 +1,66 @@
+# macOS spike M0 (docs/MACOS_PORT.md): on GitHub's macOS runners, (1) the THX
+# DLL under Wine renders byte-identically to Windows, (2) a CoreAudio process
+# tap captures one app by pid, (3) the engine core compiles with clang.
+name: macos-spike
+on:
+  push:
+    branches: [macos]
+    paths: [tools/macos/**, engine/**, .github/workflows/macos-spike.yml]
+  workflow_dispatch:
+jobs:
+  spike:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: System
+        run: |
+          sw_vers; uname -m; sysctl -n machdep.cpu.brand_string
+          system_profiler SPAudioDataType 2>/dev/null | head -40 || true
+      - name: Engine core compiles (clang, no backend)
+        run: |
+          cd engine
+          for f in core/engine.cpp core/control.cpp core/settings.cpp core/razer.cpp core/util.cpp linux/thx_remote.cpp; do
+            echo "== $f"; clang++ -std=c++17 -O2 -Wall -I. -c "$f" -o /tmp/$(basename $f).o
+          done
+      - name: Process tap spike (CATap by pid)
+        run: |
+          python3 - <<'EOF'
+          import wave, struct, math
+          w = wave.open('/tmp/tone.wav', 'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+          w.writeframes(b''.join(struct.pack('<hh', int(8000*math.sin(2*math.pi*440*i/48000)), int(4000*math.sin(2*math.pi*660*i/48000))) for i in range(48000*4)))
+          w.close()
+          EOF
+          cd tools/macos && swiftc -O tap_spike.swift -o tap_spike -framework CoreAudio -framework AudioToolbox
+          ./tap_spike /tmp/tone.wav || echo "TAP_FAILED=1" >> $GITHUB_ENV
+      - name: Rosetta
+        if: runner.arch == 'ARM64'
+        run: softwareupdate --install-rosetta --agree-to-license || true
+      - name: Wine
+        run: |
+          brew install --cask --no-quarantine wine-stable 2>&1 | tail -3
+          which wine wine64 || ls /Applications/Wine*.app/Contents/Resources/wine/bin || true
+          echo "/Applications/Wine Stable.app/Contents/Resources/wine/bin" >> $GITHUB_PATH
+      - name: Reference kit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download kit-mac --repo ${{ github.repository }} --pattern kit-mac.tgz --dir /tmp
+          tar xzf /tmp/kit-mac.tgz -C /tmp
+      - name: DLL under Wine vs Windows hashes (L0, L1)
+        run: |
+          chmod +x tools/macos/spike_wine.sh
+          tools/macos/spike_wine.sh /tmp/kit-mac thx/RZTHXHPAPO.dll 2>&1 | tee /tmp/spike_wine.log
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-${{ matrix.os }}
+          path: |
+            /tmp/spike_wine.log
+            /tmp/kit-mac/out/*.log
+          if-no-files-found: ignore
