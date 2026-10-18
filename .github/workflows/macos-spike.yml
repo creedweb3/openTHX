@@ -72,6 +72,9 @@ jobs:
         run: |
           chmod +x tools/macos/c2.sh
           C2_KEEP=/tmp/c2 tools/macos/c2.sh /tmp/kit-mac 2>&1 | tee /tmp/c2.log
+      - name: C2 again with START waited for (sync host)
+        run: |
+          OPENTHX_SYNC_HOST=1 C2_KEEP=/tmp/c2sync tools/macos/c2.sh /tmp/kit-mac 2>&1 | tee /tmp/c2sync.log
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -84,4 +87,6 @@ jobs:
             /tmp/c2/*.log
             /tmp/c2/*.rec.f32
             /tmp/c2/*.thx_*.f32
+            /tmp/c2sync.log
+            /tmp/c2sync/*.log
           if-no-files-found: ignore

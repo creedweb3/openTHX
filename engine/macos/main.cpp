@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "openthx: THX host did not start (%s)\n", thxhost.c_str());
         return 1;
     }
-    host.async = true;
+    host.async = !getenv("OPENTHX_SYNC_HOST");  // tests: wait for each START instead of queueing blocks
     fprintf(stderr, "openthx: THX host up, DLL sha256 %02x%02x%02x%02x..., MXCSR %04x\n", host.dll_sha256[0], host.dll_sha256[1],
             host.dll_sha256[2], host.dll_sha256[3], host.mxcsr);
     {
