@@ -452,23 +452,31 @@ class EngineClient extends ChangeNotifier {
     return r.exitCode == 0;
   }
 
+  /// Applies now, without a break in the audio: the engine that is running
+  /// goes on, and on Linux it is told to outlive this window (on) or to end
+  /// with it (off). On Windows the engine outlives the window either way;
+  /// "quit" is what stops it.
   Future<void> setStartWithWindows(bool on) async {
     final root = _findRoot();
-    if (Platform.isLinux && root != null) return _setSystemdUnit(root, on);
-    if (!Platform.isWindows || root == null) return;
-    if (on) {
-      final engine = '$root\\engine\\openthx-engine.exe';
-      final command = '"$engine" --profiles "$root\\profiles"';
-      await Process.run('reg', ['add', _runKey, '/v', 'openTHX', '/t', 'REG_SZ', '/d', command, '/f']);
-    } else {
-      await Process.run('reg', ['delete', _runKey, '/v', 'openTHX', '/f']);
+    if (root == null) return;
+    if (Platform.isLinux) {
+      await _setSystemdUnit(root, on);
+      _send({'cmd': 'manage', 'on': !on});
+    } else if (Platform.isWindows) {
+      if (on) {
+        final engine = '$root\\engine\\openthx-engine.exe';
+        final command = '"$engine" --profiles "$root\\profiles"';
+        await Process.run('reg', ['add', _runKey, '/v', 'openTHX', '/t', 'REG_SZ', '/d', command, '/f']);
+      } else {
+        await Process.run('reg', ['delete', _runKey, '/v', 'openTHX', '/f']);
+      }
     }
   }
 
   /// Writes ~/.config/systemd/user/openthx-engine.service for this install
   /// (packaging/linux/openthx-engine.service with this root's paths) and
-  /// enables it, or disables it. As with the Windows Run entry, the engine
-  /// running now is left alone.
+  /// enables it for the next login, or disables it. The engine running now
+  /// is left alone (setStartWithWindows tells it whom it belongs to).
   Future<void> _setSystemdUnit(String root, bool on) async {
     if (!on) {
       await Process.run('systemctl', ['--user', 'disable', systemdUnit]);

@@ -250,6 +250,15 @@ int main(int argc, char **argv) {
         if (now_ms() - last_app_check > 50) {
             last_app_check = now_ms();
             audio.update_state(st);
+            {   // "manage": whether this process ends with the app that started it (main thread: per-thread setting)
+                int req;
+                {
+                    std::lock_guard<std::mutex> g(st.lock);
+                    req = st.manage_request;
+                    st.manage_request = -1;
+                }
+                if (req >= 0) prctl(PR_SET_PDEATHSIG, req ? SIGTERM : 0);
+            }
             uint32_t rate = audio.rate.load();
             if (rate && rate != (uint32_t)kRate && rate != warned_rate) {
                 warned_rate = rate;
