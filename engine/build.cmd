@@ -9,7 +9,7 @@ set LIBS=-lole32 -loleaut32 -luuid -lpropsys -ladvapi32
 cd /d "%~dp0"
 rem The engine: the platform-neutral core plus the Windows backend.
 set CORE=core\engine.cpp core\control.cpp core\settings.cpp core\razer.cpp core\util.cpp
-%CXX% -o openthx-engine.exe windows\main.cpp %CORE% thx_apo.cpp %LIBS% -lws2_32 -lmmdevapi -lversion || exit /b 1
+%CXX% -o openthx-engine.exe windows\main.cpp %CORE% thx_apo.cpp %LIBS% -lws2_32 -lmmdevapi -lversion -lgdiplus -lgdi32 -lshell32 || exit /b 1
 %CXX% -o test_offline.exe test_offline.cpp thx_apo.cpp %LIBS% || exit /b 1
 %CXX% -o test_multi.exe test_multi.cpp thx_apo.cpp %LIBS% || exit /b 1
 rem THX host for Linux: runs under Wine and serves the engine's ThxRemote.

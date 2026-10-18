@@ -249,6 +249,9 @@ class EngineClient extends ChangeNotifier {
   /// The openTHX folder (holding `engine` and `profiles`), or null.
   static String? findRoot() => _findRoot();
 
+  /// The openTHX folder (engine, profiles), or null when not found.
+  static String? get root => _findRoot();
+
   static String? _findRoot() {
     final env = Platform.environment['OPENTHX_ROOT'];
     if (env != null) return env;

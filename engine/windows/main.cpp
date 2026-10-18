@@ -36,6 +36,9 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmreg.h>
 #include <ksmedia.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -46,6 +49,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -648,6 +652,60 @@ int relaunch_later(bool managed, int code) {
     return code;
 }
 
+// The program's own icon as profiles\icons\<exe>.png, for the app list.
+// Written once; the app shows the letter until it exists.
+void save_app_icon(DWORD pid, const std::string &exe, const std::string &profiles_dir) {
+    std::string dir = join(profiles_dir, "icons");
+    CreateDirectoryA(dir.c_str(), nullptr);
+    std::string file = join(dir, exe + ".png");
+    if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return;
+    wchar_t image[MAX_PATH];
+    DWORD n = MAX_PATH;
+    bool ok = QueryFullProcessImageNameW(h, 0, image, &n);
+    CloseHandle(h);
+    if (!ok) return;
+    SHFILEINFOW info{};
+    if (!SHGetFileInfoW(image, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) || !info.hIcon) {
+        fprintf(stderr, "openthx: no icon for %s\n", exe.c_str());
+        return;
+    }
+    ICONINFO ii{};
+    if (!GetIconInfo(info.hIcon, &ii)) fprintf(stderr, "openthx: icon of %s unreadable\n", exe.c_str());
+    else {
+        BITMAP bm{};
+        GetObjectW(ii.hbmColor, sizeof(bm), &bm);
+        const int w = bm.bmWidth, hgt = bm.bmHeight;
+        std::vector<uint8_t> bits((size_t)w * hgt * 4), mask(bits.size());
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -hgt;  // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        HDC dc = GetDC(nullptr);
+        if (GetDIBits(dc, ii.hbmColor, 0, hgt, bits.data(), &bi, DIB_RGB_COLORS) == hgt) {
+            bool has_alpha = false;
+            for (size_t i = 3; i < bits.size() && !has_alpha; i += 4) has_alpha = bits[i] != 0;
+            if (!has_alpha && ii.hbmMask && GetDIBits(dc, ii.hbmMask, 0, hgt, mask.data(), &bi, DIB_RGB_COLORS) == hgt)
+                for (size_t i = 0; i < bits.size(); i += 4) bits[i + 3] = mask[i] ? 0 : 255;  // mask white = transparent
+            Gdiplus::Bitmap bmp(w, hgt, w * 4, PixelFormat32bppARGB, bits.data());
+            CLSID png;
+            CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}", &png);  // PNG encoder
+            Gdiplus::Status s = bmp.Save(widen(file).c_str(), &png, nullptr);
+            fprintf(stderr, "openthx: icon of %s %s (%dx%d)\n", exe.c_str(), s == Gdiplus::Ok ? "saved" : "not saved", w, hgt);
+        } else {
+            fprintf(stderr, "openthx: icon bits of %s unreadable\n", exe.c_str());
+        }
+        ReleaseDC(nullptr, dc);
+        DeleteObject(ii.hbmColor);
+        DeleteObject(ii.hbmMask);
+    }
+    DestroyIcon(info.hIcon);
+}
+
 int main(int argc, char **argv) {
     std::string in_name = "CABLE Output", out_name, vol_name = "CABLE Input", thx_name = "THX Spatial";
     std::string profiles_dir = "profiles", profile = kRazerDevice, export_dir;
@@ -709,6 +767,9 @@ int main(int argc, char **argv) {
     if (!eng.init(profile, profile_given)) return 1;
 
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ULONG_PTR gdiplus_token = 0;
+    Gdiplus::GdiplusStartupInput gdiplus_input;
+    Gdiplus::GdiplusStartup(&gdiplus_token, &gdiplus_input, nullptr);  // for the app icons
     IMMDeviceEnumerator *en = nullptr;
     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&en);
     IMMDevice *cable_dev = find_device(en, eRender, widen(vol_name), &st.input_name);
@@ -816,6 +877,7 @@ int main(int argc, char **argv) {
     // so a pick in Razer's app wakes the loop at once instead of at the next poll.
     HANDLE razer_change = audio.thx_id.empty() ? nullptr : OpenEventW(SYNCHRONIZE, FALSE, L"Global\\RazerTHXHPModeAPOEvent");
     ULONGLONG last_default_check = 0, last_app_check = 0, last_helper_check = 0;
+    std::set<std::string> icons_done;  // apps whose icon was looked for this run
     while (!quit) {
         std::string picked;
         {
@@ -848,7 +910,15 @@ int main(int argc, char **argv) {
             update_mode_from_default(en, st, audio.cable_id, audio.thx_id);
             eng.on_output_mode();
             eng.handle_import();
-            eng.follow_apps(list_sessions(sessions));
+            auto apps_now = list_sessions(sessions);
+            for (auto &a : apps_now)  // the icon is read off the audio thread, once per app
+                if (a.pid && a.pid != GetCurrentProcessId() && !a.exe.empty() && icons_done.insert(a.exe).second)
+                    std::thread([pid = a.pid, exe = a.exe, dir = profiles_dir]() {
+                        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                        save_app_icon(pid, exe, dir);
+                        CoUninitialize();
+                    }).detach();
+            eng.follow_apps(apps_now);
         }
         if (GetTickCount64() - last_default_check > 100) {
             // Follow the devices: when the one playing went away, play on the

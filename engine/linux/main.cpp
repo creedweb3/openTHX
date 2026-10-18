@@ -27,7 +27,9 @@
 #include <dirent.h>
 #include <poll.h>
 #include <sched.h>
+#include <limits.h>
 #include <signal.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -76,6 +79,39 @@ static int raise_host_thread(pid_t pid, int priority) {
     }
     closedir(d);
     return result;
+}
+
+// The app's icon as profiles/icons/<exe>.png, for the app list: found and
+// converted by packaging/linux/openthx-icon (next to the engine's folder,
+// else on PATH), run off the audio thread, once per app.
+static void save_app_icon(const AppSession &a, const std::string &profiles_dir) {
+    std::string script = "openthx-icon";
+    char self[PATH_MAX] = {};
+    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    if (n > 0) {
+        std::string dir(self, (size_t)n);
+        for (int up = 0; up < 3; up++) {  // engine/linux/, engine/ or the root
+            dir = dir.substr(0, dir.find_last_of('/'));
+            std::string candidate = dir + "/packaging/linux/openthx-icon";
+            if (access(candidate.c_str(), X_OK) == 0) {
+                script = candidate;
+                break;
+            }
+        }
+    }
+    std::string out = join(join(profiles_dir, "icons"), a.exe + ".png");
+    if (access(out.c_str(), F_OK) == 0) return;
+    std::thread([script, exe = a.exe, pid = a.process, icon = a.icon, bin = a.binary, out]() {
+        pid_t child = fork();
+        if (child == 0) {
+            execlp(script.c_str(), script.c_str(), exe.c_str(), pid.c_str(), icon.c_str(), bin.c_str(), out.c_str(), (char *)nullptr);
+            _exit(127);
+        }
+        if (child > 0) {
+            int status = 0;
+            waitpid(child, &status, 0);
+        }
+    }).detach();
 }
 
 int main(int argc, char **argv) {
@@ -243,7 +279,11 @@ int main(int argc, char **argv) {
             follow_rate();
             eng.on_output_mode();
             eng.handle_import();
-            eng.follow_apps(audio.apps());
+            auto apps_now = audio.apps();
+            static std::set<std::string> icons_done;  // apps whose icon was looked for this run
+            for (auto &a : apps_now)
+                if (!a.exe.empty() && icons_done.insert(a.exe).second) save_app_icon(a, profiles_dir);
+            eng.follow_apps(apps_now);
         }
         eng.drain();
         eng.apply_control();

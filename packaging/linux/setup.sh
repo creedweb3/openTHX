@@ -332,6 +332,7 @@ rice_check() {
 step_rice() {
     say "Hyprland rice"
     put 755 "$repo/packaging/linux/openthx-ctl" "$HOME/.local/bin/openthx-ctl"
+    put 755 "$repo/packaging/linux/openthx-icon" "$HOME/.local/bin/openthx-icon"
     # The app's "check setup" button runs this script through this link.
     if [ "$(readlink "$root/setup.sh" 2>/dev/null)" != "$repo/packaging/linux/setup.sh" ]; then
         run mkdir -p "$root"

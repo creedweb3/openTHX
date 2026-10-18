@@ -26,6 +26,7 @@ struct AppSession {
     float volume = 1;        // the app's own volume (0 when muted)
     float capture_gain = 1;  // what the system applies before capture, undone before THX
     bool active = false;
+    std::string icon, binary, process;  // Linux: the stream's icon name, binary and process id, for its logo
 };
 
 // One app's capture and THX instance. The backend's subclass adds the capture.

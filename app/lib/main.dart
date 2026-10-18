@@ -1277,16 +1277,34 @@ class _AppsPageState extends State<AppsPage> {
   /// Whether the idle apps are shown; kept while the app runs.
   static bool idleOpen = false;
 
+  /// Apps whose logo file is known to exist (`profiles/icons/EXE.png`, saved
+  /// by the engine from the program's own icon).
+  static final Set<String> _withLogo = {};
+
+  File? _logo(String exe) {
+    final root = EngineClient.root;
+    if (root == null) return null;
+    final f = File([root, 'profiles', 'icons', '$exe.png'].join(Platform.pathSeparator));
+    if (_withLogo.contains(exe) || f.existsSync()) {
+      _withLogo.add(exe);
+      return f;
+    }
+    return null;
+  }
+
   Widget _row(BuildContext context, AppMode a, {required bool last}) {
     final p = Rice.of(context);
     final engine = widget.engine;
+    final logo = _logo(a.name);
     return DashedRow(last: last, children: [
       Container(
         width: 26,
         height: 26,
         alignment: Alignment.center,
         decoration: BoxDecoration(border: Border.all(color: p.accent)),
-        child: Text(_appName(a).isEmpty ? '?' : _appName(a)[0], style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.accent)),
+        child: logo != null
+            ? Image.file(logo, width: 20, height: 20, fit: BoxFit.contain, filterQuality: FilterQuality.medium, gaplessPlayback: true)
+            : Text(_appName(a).isEmpty ? '?' : _appName(a)[0], style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.accent)),
       ),
       const SizedBox(width: 12),
       SizedBox(
@@ -1374,6 +1392,37 @@ class MiniLevel extends StatelessWidget {
   }
 }
 
+/// A chevron drawn with lines (no icon font): right, or down when `down`.
+class ChevronPainter extends CustomPainter {
+  ChevronPainter(this.color, this.down);
+
+  final Color color;
+  final bool down;
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.8
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.square;
+    final path = Path();
+    if (down) {
+      path.moveTo(s.width * 0.2, s.height * 0.35);
+      path.lineTo(s.width * 0.5, s.height * 0.65);
+      path.lineTo(s.width * 0.8, s.height * 0.35);
+    } else {
+      path.moveTo(s.width * 0.35, s.height * 0.2);
+      path.lineTo(s.width * 0.65, s.height * 0.5);
+      path.lineTo(s.width * 0.35, s.height * 0.8);
+    }
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(ChevronPainter old) => old.color != color || old.down != down;
+}
+
 /// A short square button with a chevron cell: shows or hides a section.
 class FoldButton extends StatefulWidget {
   const FoldButton({super.key, required this.label, required this.open, required this.onPressed});
@@ -1412,7 +1461,7 @@ class _FoldButtonState extends State<FoldButton> {
                 height: 28,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(border: Border(right: BorderSide(color: fg))),
-                child: RotatedBox(quarterTurns: widget.open ? 1 : 0, child: Icon(Icons.chevron_right, size: 16, color: fg)),
+                child: CustomPaint(size: const Size(12, 12), painter: ChevronPainter(fg, widget.open)),
               ),
               Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text(widget.label, style: TextStyle(fontSize: 12, color: fg))),
             ]),

@@ -1,0 +1,66 @@
+#!/bin/bash
+# openthx-icon: save an app's icon as a PNG for openTHX's app list (Linux).
+#
+#   openthx-icon <exe> <pid> <icon-name> <binary> <out.png>
+#
+# exe: the name openTHX lists (a Wine exe, or the binary); pid: the process;
+# icon-name and binary: from the app's PipeWire stream (either may be empty).
+# Looks in the icon theme folders, /usr/share/pixmaps and Wine's menu icons,
+# and converts SVG or XPM with rsvg-convert or magick when one is installed.
+# Writes nothing when no icon is found; openTHX then shows the app's initial.
+set -u
+exe=$1 pid=$2 icon=${3:-} bin=${4:-} out=$5
+[ -e "$out" ] && exit 0
+mkdir -p "$(dirname "$out")"
+IFS=: read -ra dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+# The binary from /proc when the stream did not say.
+if [ -z "$bin" ] && [ -n "$pid" ] && [ -r "/proc/$pid/exe" ]; then bin=$(basename "$(readlink "/proc/$pid/exe")"); fi
+stem=${exe%.*}
+
+# No icon name: take it from the .desktop file whose Exec runs this binary.
+if [ -z "$icon" ] && [ -n "$bin" ]; then
+    for d in "${dirs[@]}"; do
+        for f in "$d"/applications/*.desktop "$d"/applications/*/*.desktop; do
+            [ -r "$f" ] || continue
+            ex=$(grep -m1 '^Exec=' "$f" | cut -d= -f2- | sed 's/^"//' | awk '{print $1}')
+            [ "$(basename "${ex:-/}")" = "$bin" ] || continue
+            icon=$(grep -m1 '^Icon=' "$f" | cut -d= -f2-)
+            [ -n "$icon" ] && break 2
+        done
+    done
+fi
+
+find_icon() {  # the best file for icon name $1
+    local n=$1 d s t
+    case $n in /*) [ -r "$n" ] && echo "$n"; return ;; esac
+    for d in "${dirs[@]}"; do
+        for s in 64x64 48x48 128x128 256x256 96x96 32x32; do
+            for t in "$d"/icons/*/"$s"/apps/"$n".png; do [ -r "$t" ] && { echo "$t"; return; }; done
+        done
+        for t in "$d"/icons/*/scalable/apps/"$n".svg; do [ -r "$t" ] && { echo "$t"; return; }; done
+        for t in "$d"/pixmaps/"$n".png "$d"/pixmaps/"$n".svg "$d"/pixmaps/"$n".xpm; do [ -r "$t" ] && { echo "$t"; return; }; done
+    done
+}
+
+src=""
+[ -n "$icon" ] && src=$(find_icon "$icon")
+[ -z "$src" ] && [ -n "$bin" ] && src=$(find_icon "$bin")
+# Wine writes a program's menu icon as <hash>_<exe stem>.0.png.
+if [ -z "$src" ]; then
+    for d in "${dirs[@]}"; do
+        for s in 64x64 48x48 32x32 128x128 256x256; do
+            for t in "$d"/icons/hicolor/"$s"/apps/*_"$stem".0.png; do [ -r "$t" ] && { src=$t; break 3; }; done
+        done
+    done
+fi
+[ -n "$src" ] || exit 1
+
+case $src in
+    *.png) cp "$src" "$out" ;;
+    *.svg)
+        if command -v rsvg-convert >/dev/null; then rsvg-convert -w 64 -h 64 "$src" -o "$out"
+        elif command -v magick >/dev/null; then magick -background none "$src" -resize 64x64 "$out"
+        else exit 1; fi ;;
+    *.xpm) command -v magick >/dev/null && magick "$src" "$out" || exit 1 ;;
+esac

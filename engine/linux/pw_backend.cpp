@@ -642,6 +642,13 @@ std::vector<AppSession> PwAudio::apps() {
         a.exe = app_exe(node);
         auto t = node.props.find(PW_KEY_APP_NAME);
         a.title = t == node.props.end() ? "" : t->second;
+        auto prop = [&](const char *k) {
+            auto it = node.props.find(k);
+            return it == node.props.end() ? std::string() : it->second;
+        };
+        a.icon = prop(PW_KEY_APP_ICON_NAME);
+        a.binary = prop(PW_KEY_APP_PROCESS_BINARY);
+        a.process = prop(PW_KEY_APP_PROCESS_ID);
         bool equal = std::all_of(node.volumes.begin(), node.volumes.end(), [&](float x) { return x == node.volumes[0]; });
         a.volume = node.mute ? 0.0f : !node.volumes.empty() && equal ? node.volumes[0] : 1.0f;
         a.capture_gain = 1;  // softVolumes held at 1: nothing to undo
