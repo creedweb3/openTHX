@@ -58,6 +58,24 @@ for f in bad[1:]:
         start = f
     prev = f
 runs.append((start, prev))
+# After the first mismatch: is the rest shifted (frames lost or added) or
+# changed in value? Look for the render 0.5 s past the mismatch at offsets
+# within 1 s; also say how big the differences are there.
+at2 = bad[0] * 2 + 48000
+shift = None
+if at2 + 9600 < len(tail):
+    probe2 = tail[at2:at2 + 9600]
+    for d in range(-96000, 96000, 2):
+        off = found + at2 + d
+        if 0 <= off and off + len(probe2) <= len(rec) and rec[off:off + len(probe2)] == probe2:
+            shift = d // 2
+            break
+import struct
+def f(u): return struct.unpack("<f", struct.pack("<I", u))[0]
+i = bad[0] * 2
+peek = ", ".join(f"{f(got[j]):+.6f}/{f(tail[j]):+.6f}" for j in range(i, min(i + 8, len(tail)), 2))
 print(f"differs ({len(bad)} of {frames} frames differ; first at {bad[0]}, {len(runs)} runs: " +
-      ", ".join(f"{a}-{b}" for a, b in runs[:6]) + (" ..." if len(runs) > 6 else "") + ")")
+      ", ".join(f"{a}-{b}" for a, b in runs[:6]) + (" ..." if len(runs) > 6 else "") + "; " +
+      (f"the rest is shifted by {shift:+d} frames" if shift is not None else "no shifted match within 1 s") +
+      f"; recorded/render at the first mismatch: {peek})")
 sys.exit(1)
