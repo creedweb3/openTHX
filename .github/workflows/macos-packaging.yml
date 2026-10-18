@@ -1,0 +1,39 @@
+# macOS packaging scripts (packaging/macos): syntax and a dry run on a clean
+# runner. The runner has none of what setup.sh installs, so --dry-run and
+# --check report things missing (exit 1 from --check is expected); they must
+# not crash (any other exit code fails the job).
+name: macos-packaging
+on:
+  push:
+    branches: [macos]
+    paths: [packaging/macos/**, .github/workflows/macos-packaging.yml]
+  workflow_dispatch:
+jobs:
+  scripts:
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n
+        run: |
+          bash -n packaging/macos/setup.sh
+          bash -n packaging/macos/make_dmg.sh
+      - name: shellcheck (if available)
+        continue-on-error: true
+        run: |
+          if command -v shellcheck >/dev/null; then
+            shellcheck -S warning packaging/macos/setup.sh packaging/macos/make_dmg.sh
+          else
+            echo "shellcheck not installed on this runner: skipped"
+          fi
+      - name: setup.sh --dry-run --root .
+        run: |
+          chmod +x packaging/macos/setup.sh
+          rc=0; packaging/macos/setup.sh --dry-run --root . --login || rc=$?
+          echo "exit $rc"; test "$rc" -le 1
+      - name: setup.sh --check --root .
+        run: |
+          rc=0; packaging/macos/setup.sh --check --root . || rc=$?
+          echo "exit $rc"; test "$rc" -le 1
+      - name: setup.sh --help
+        run: packaging/macos/setup.sh --help
