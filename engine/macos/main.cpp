@@ -229,9 +229,9 @@ int main(int argc, char **argv) {
         double ms = 1000.0 / 2 / audio.out_rate;
         fprintf(stderr,
                 "openthx: stats: quantum %u, %zu wake-ups, worker p50 %.2f p99 %.2f p99.9 %.2f max %.2f ms, mix queued %.1f-%.1f ms, "
-                "%u underruns, %u glitches\n",
+                "%u underruns, %u glitches, %u input gaps (%u frames)\n",
                 audio.quantum.load(), busy.size(), q(0.5), q(0.99), q(0.999), q(1.0), lo == SIZE_MAX ? 0.0 : lo * ms, hi * ms,
-                audio.underruns.load(), audio.glitches.load());
+                audio.underruns.load(), audio.glitches.load(), audio.input_gaps.load(), audio.input_gap_frames.load());
         busy.clear();
     }
     quit = true;

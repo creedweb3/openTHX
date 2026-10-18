@@ -26,7 +26,7 @@ var bufAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFr
 var bufFrames: UInt32 = 480
 AudioObjectSetPropertyData(dev, &bufAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &bufFrames)
 
-final class RecState { var out: [Float] = []; var firstTick: Double = -1; var channels = 0 }
+final class RecState { var out: [Float] = []; var firstTick: Double = -1; var channels = 0; var expect: Double = -1; var skipped = 0 }
 let state = RecState()
 let want = Int(seconds * 48000)
 var procID: AudioDeviceIOProcID?
@@ -36,7 +36,10 @@ let status = AudioDeviceCreateIOProcIDWithBlock(&procID, dev, nil) { _, inData, 
     let ch = Int(b.mNumberChannels)
     let n = Int(b.mDataByteSize) / (4 * ch)
     let p = b.mData!.assumingMemoryBound(to: Float.self)
-    if state.firstTick < 0 { state.firstTick = inTime.pointee.mSampleTime; state.channels = ch }
+    let tick = inTime.pointee.mSampleTime
+    if state.expect >= 0 && tick != state.expect { state.skipped += 1 }
+    state.expect = tick + Double(n)
+    if state.firstTick < 0 { state.firstTick = tick; state.channels = ch }
     if state.out.count / 2 >= want { return }
     state.out.reserveCapacity(want * 2)
     for f in 0..<n { state.out.append(p[f * ch]); state.out.append(p[f * ch + 1]) }
@@ -48,4 +51,4 @@ AudioDeviceDestroyIOProcID(dev, procID!)
 state.out.withUnsafeBufferPointer { p in
     try! Data(buffer: p).write(to: URL(fileURLWithPath: args[1]))
 }
-print("first at tick \(Int(state.firstTick)), \(state.out.count / 2) frames recorded from \(name(dev)) (\(state.channels) ch)")
+print("first at tick \(Int(state.firstTick)), \(state.out.count / 2) frames recorded from \(name(dev)) (\(state.channels) ch), \(state.skipped) skipped cycles")

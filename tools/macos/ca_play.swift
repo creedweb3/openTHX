@@ -21,11 +21,7 @@ var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOu
 var dev = AudioObjectID(kAudioObjectUnknown)
 var size = UInt32(MemoryLayout<AudioObjectID>.size)
 guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr else { print("no default output"); exit(1) }
-// 480-frame buffers, so the device's sample time steps by whole blocks.
-var bufAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize, mScope: kAudioObjectPropertyScopeGlobal,
-                                         mElement: kAudioObjectPropertyElementMain)
-var bufFrames: UInt32 = 480
-AudioObjectSetPropertyData(dev, &bufAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &bufFrames)
+// The device's buffer size is the engine's choice (a multiple of 480); the start waits for the 480 grid.
 
 var desc = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
                                      componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
@@ -51,6 +47,8 @@ final class PlayState {
     var firstTick: Double = -1
     var done = false
     var tail = 0
+    var expect: Double = -1  // the next buffer's sample time; a jump is a skipped cycle
+    var skipped = 0
 }
 let state = PlayState()
 state.samples = samples
@@ -66,6 +64,8 @@ func renderProc(_ ref: UnsafeMutableRawPointer, _ flags: UnsafeMutablePointer<Au
     let n = Int(frames)
     memset(dst, 0, n * ch * 4)
     let tick = ts.pointee.mSampleTime
+    if st.expect >= 0 && tick != st.expect { st.skipped += 1 }
+    st.expect = tick + Double(n)
     if !st.started {
         if tick.truncatingRemainder(dividingBy: 480) != 0 { return noErr }  // wait for the grid
         st.started = true
@@ -88,4 +88,4 @@ AudioUnitSetProperty(unit!, kAudioUnitProperty_SetRenderCallback, kAudioUnitScop
 guard AudioUnitInitialize(unit!) == noErr, AudioOutputUnitStart(unit!) == noErr else { print("output unit did not start"); exit(1) }
 while !state.done { Thread.sleep(forTimeInterval: 0.05) }
 AudioOutputUnitStop(unit!)
-print("first at tick \(Int(state.firstTick)), \(totalFrames) frames played")
+print("first at tick \(Int(state.firstTick)), \(totalFrames) frames played, \(state.skipped) skipped cycles")
