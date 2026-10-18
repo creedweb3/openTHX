@@ -192,6 +192,9 @@ private:
     bool primed_ = false;
     uint64_t frames_ = 0, short_at_ = 0;  // frames played; when the ring last ran short
     std::atomic<float> gain_{1.0f};
+    // What goes to the headphones: peak decaying over ~0.3 s and a 3 s
+    // running mean square, as the Windows loopback meter.
+    std::atomic<float> hp_peak_{0}, hp_mean_sq_{0};
 };
 
 }  // namespace openthx

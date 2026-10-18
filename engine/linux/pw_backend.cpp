@@ -5,6 +5,8 @@
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/props.h>
+
+#include <cmath>
 #include <spa/support/thread.h>
 #include <spa/pod/builder.h>
 #include <spa/pod/iter.h>
@@ -721,12 +723,22 @@ void PwAudio::update_state(State &st) {
     pw_thread_loop_lock(loop_);
     for (auto &[id, n] : nodes_)
         if (n->media_class == "Audio/Sink" && id != sink_node_) outputs.push_back(label(*n));
-    if (hp_node_) hp = label(*nodes_[hp_node_]);
+    float hp_gain = 0;  // the headphones' own volume, as wpctl shows it (cubic)
+    if (hp_node_) {
+        hp = label(*nodes_[hp_node_]);
+        Node &h = *nodes_[hp_node_];
+        if (h.has_props && !h.mute)
+            for (float x : h.volumes) hp_gain += x / h.volumes.size();
+    }
     for (auto &[id, n] : nodes_)
         if (n->name == default_sink_) def = n->desc;
     bool on_openthx = default_sink_ == kSinkName;
     pw_thread_loop_unlock(loop_);
     std::lock_guard<std::mutex> g(st.lock);
+    st.hp_peak = hp_peak_.load(std::memory_order_relaxed);
+    st.hp_rms_db = 10 * log10f(hp_mean_sq_.load(std::memory_order_relaxed) + 1e-12f);
+    st.hp_volume = cbrtf(hp_gain);
+    st.hp_volume_db = hp_gain > 0 ? 20 * log10f(hp_gain) : -120;
     st.mode = on_openthx ? (st.bypass ? "bypass" : "openthx") : "other";
     st.input_name = "openTHX";
     st.output_name = hp;
@@ -822,10 +834,17 @@ void PwAudio::play(uint32_t n) {
     // what there is, then silence, and prime again.
     size_t got = primed_ ? out.pop(play_.data(), want) : 0;
     std::fill(play_.begin() + got, play_.begin() + want, 0.0f);
+    float peak = hp_peak_.load(std::memory_order_relaxed), ms = hp_mean_sq_.load(std::memory_order_relaxed);
+    const float a = 1.0f / (3.0f * out_rate);
     for (uint32_t f = 0; f < n; f++) {
-        if (l) l[f] = play_[f * 2];
-        if (r) r[f] = play_[f * 2 + 1];
+        float x = play_[f * 2], y = play_[f * 2 + 1];
+        if (l) l[f] = x;
+        if (r) r[f] = y;
+        peak = std::max(peak, std::max(fabsf(x), fabsf(y)));
+        ms += ((x * x + y * y) * 0.5f - ms) * a;
     }
+    hp_peak_.store(peak * powf(0.001f, n / (0.3f * out_rate)), std::memory_order_relaxed);
+    hp_mean_sq_.store(ms, std::memory_order_relaxed);
     if (primed_ && got < want) {
         primed_ = false;
         short_at_ = frames_;
