@@ -29,7 +29,7 @@ jobs:
           engine/macos/openthx-engine --help 2>&1 | head -3 || true
       - name: A virtual output device with a clock (BlackHole), as the default
         run: |
-          brew install --cask blackhole-2ch 2>&1 | tail -2
+          brew install --cask blackhole-2ch blackhole-16ch 2>&1 | tail -2
           brew install switchaudio-osx 2>&1 | tail -1
           sudo killall coreaudiod || true; sleep 3
           SwitchAudioSource -a -t output
@@ -68,6 +68,10 @@ jobs:
         run: |
           chmod +x tools/macos/spike_wine.sh
           tools/macos/spike_wine.sh /tmp/kit-mac thx/RZTHXHPAPO.dll 2>&1 | tee /tmp/spike_wine.log
+      - name: C2 live, one mix, music vs the Windows render
+        run: |
+          chmod +x tools/macos/c2.sh
+          C2_KEEP=/tmp/c2 tools/macos/c2.sh /tmp/kit-mac 2>&1 | tee /tmp/c2.log
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -76,4 +80,6 @@ jobs:
           path: |
             /tmp/spike_wine.log
             /tmp/kit-mac/out/*.log
+            /tmp/c2.log
+            /tmp/c2/*.log
           if-no-files-found: ignore

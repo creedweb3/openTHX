@@ -2,11 +2,13 @@
 #include "ca_backend.h"
 
 #include <AudioToolbox/AudioToolbox.h>
+#include <CoreAudio/AudioHardwareTapping.h>
 #include <CoreAudio/CATapDescription.h>
 #include <Foundation/Foundation.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <mach/thread_policy.h>
 #include <pthread.h>
 #include <unistd.h>

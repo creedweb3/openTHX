@@ -22,6 +22,7 @@
 #include "../linux/tap.h"
 #include "../linux/thx_remote.h"
 
+#include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 
 #include <atomic>
