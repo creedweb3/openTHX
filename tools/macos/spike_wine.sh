@@ -11,7 +11,7 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$here/../.."
 kit="$(cd "$1" && pwd)"
-dll="$2"
+dll="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"  # absolute: the kit is the working dir below
 cd "$kit"
 export WINEPREFIX="${WINEPREFIX:-$HOME/.openthx-wine}" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
 echo "== wine: $(wine --version 2>&1)"
