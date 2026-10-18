@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import socket
+import openthx_ctl
 import subprocess
 import time
 
@@ -117,7 +118,7 @@ def run_offline(inputs):
 
 
 def set_mode(app, mode):
-    with socket.create_connection(("127.0.0.1", 47800), timeout=2) as s:
+    with openthx_ctl.connect(timeout=2) as s:
         s.sendall((json.dumps({"cmd": "set_app_mode", "app": app, "mode": mode}) + "\n").encode())
         time.sleep(0.3)
 

@@ -14,6 +14,7 @@ import argparse
 import json
 import shutil
 import socket
+import openthx_ctl
 import subprocess
 import time
 from pathlib import Path
@@ -59,7 +60,7 @@ def main():
     player.parent.mkdir(exist_ok=True)
     shutil.copy(ROOT / "host" / "play_f32.exe", player)
 
-    with socket.create_connection(("127.0.0.1", 47800)) as s:
+    with openthx_ctl.connect() as s:
         s.sendall((json.dumps({"cmd": "set_app_mode", "app": args.app, "mode": args.mode}) + "\n").encode())
         time.sleep(0.3)
 

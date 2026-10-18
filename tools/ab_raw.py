@@ -18,6 +18,7 @@ import ctypes
 import json
 import shutil
 import socket
+import openthx_ctl
 import time
 
 import ab_real as R  # loads comtypes before soundcard
@@ -52,7 +53,7 @@ def main():
     player = R.ROOT / "host" / "as_test" / args.app
     player.parent.mkdir(exist_ok=True)
     shutil.copy(R.ROOT / "host" / "play_f32.exe", player)
-    with socket.create_connection(("127.0.0.1", 47800), timeout=2) as s:
+    with openthx_ctl.connect(timeout=2) as s:
         s.sendall((json.dumps({"cmd": "set_mode", "mode": "bypass"}) + "\n").encode())
         time.sleep(0.3)
 
@@ -83,7 +84,7 @@ def live(args):
     recs = {}
     print("razer dsp off:", hex(razer_dsp(False)))
     try:
-        with socket.create_connection(("127.0.0.1", 47800), timeout=2) as s:
+        with openthx_ctl.connect(timeout=2) as s:
             s.sendall((json.dumps({"cmd": "set_mode", "mode": "bypass"}) + "\n").encode())
             time.sleep(0.3)
         for name, device in (("real", "THX Spatial"), ("openthx", "CABLE Input (")):
@@ -92,7 +93,7 @@ def live(args):
             recs[name] = R.play_and_record(player, args.file, 2, 1.0, seconds)
     finally:
         print("razer dsp on:", hex(razer_dsp(True)))
-        with socket.create_connection(("127.0.0.1", 47800), timeout=2) as s:
+        with openthx_ctl.connect(timeout=2) as s:
             s.sendall((json.dumps({"cmd": "set_mode", "mode": "openthx"}) + "\n").encode())
             time.sleep(0.3)
         A.set_default(previous)

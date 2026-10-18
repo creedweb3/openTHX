@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <random>
 #include <vector>
 
 #include "util.h"
@@ -18,6 +19,7 @@ constexpr int kSendFlags = 0;
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 using SOCKET = int;
 constexpr SOCKET INVALID_SOCKET = -1;
@@ -87,7 +89,10 @@ std::string status_json(State &st) {
            "],\"profiles\":[" + profiles + "]," + nums + "}\n";
 }
 
-// One client at a time; status is pushed every 200 ms. Commands (one JSON
+// One client at a time; status is pushed every 200 ms. The first line must be
+//   {"cmd":"auth","token":"<profiles/control.token>"}
+// (a random token written at start, readable by this user only), so no other
+// local user and no web page can drive the engine. Commands (one JSON
 // object per line):
 //   {"cmd":"set_profile","name":"Valorant_COM"}
 //   {"cmd":"set_mode","mode":"openthx"|"thx"|"bypass"}
@@ -104,6 +109,27 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
 #endif
+    std::string token;
+    {
+        std::random_device rd;
+        char hex[33] = {};
+        for (int i = 0; i < 16; i++) snprintf(hex + 2 * i, 3, "%02x", (unsigned)(rd() & 0xff));
+        token = hex;
+        std::string path;
+        {
+            std::lock_guard<std::mutex> g(st.lock);
+            path = join(st.profiles_dir, "control.token");
+        }
+#ifndef _WIN32
+        unlink(path.c_str());
+        mode_t old = umask(0077);  // created readable by this user only
+#endif
+        if (!write_file(path, Blob(token.begin(), token.end()))) fprintf(stderr, "openthx: cannot write %s\n", path.c_str());
+#ifndef _WIN32
+        umask(old);
+        chmod(path.c_str(), 0600);
+#endif
+    }
     SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -122,10 +148,11 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
         SOCKET c = accept(srv, nullptr, nullptr);
         if (c == INVALID_SOCKET) continue;
         std::string buf;
-        uint64_t last = 0;
-        bool first = true;  // the first line must be a command, not an HTTP request from a web page
+        uint64_t last = 0, opened = now_ms();
+        bool authed = false;  // after the token line; nothing is served or run before it
         while (!quit) {
-            if (now_ms() - last >= 200) {
+            if (!authed && now_ms() - opened > 5000) break;  // a client that never says who it is
+            if (authed && now_ms() - last >= 200) {
                 std::string s = status_json(st);
                 if (send(c, s.data(), (int)s.size(), kSendFlags) <= 0) break;
                 last = now_ms();
@@ -140,17 +167,21 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
             if (n <= 0) break;
             buf.append(tmp, n);
             if (buf.size() > 65536) break;  // no line that long is a command
-            if (first && buf.size() >= 4 && buf[0] != '{') break;  // "GET /", "POST /": a web page, not the app
+            if (!authed && buf.size() >= 4 && buf[0] != '{') break;  // "GET /", "POST /": a web page, not the app
             size_t nl;
             bool drop = false;
             while (!drop && (nl = buf.find('\n')) != std::string::npos) {
                 std::string msg = buf.substr(0, nl);
                 buf.erase(0, nl + 1);
-                if (first && msg.rfind("{", 0) != 0) {
+                if (!authed) {
+                    if (json_get(msg, "cmd") == "auth" && json_get(msg, "token") == token) {
+                        authed = true;
+                        last = 0;  // status at once
+                        continue;
+                    }
                     drop = true;
                     break;
                 }
-                first = false;
                 std::string cmd = json_get(msg, "cmd"), reply;
                 {
                     std::lock_guard<std::mutex> g(st.lock);

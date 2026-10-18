@@ -31,3 +31,4 @@ engine/linux/openthx-engine
 dist/
 engine/linux/test_mfx
 profiles/icons/
+profiles/control.token

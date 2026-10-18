@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -160,6 +161,8 @@ class EngineClient extends ChangeNotifier {
     try {
       final s = await Socket.connect(InternetAddress.loopbackIPv4, port, timeout: const Duration(milliseconds: 500));
       _socket = s;
+      // The engine serves nothing until it gets the token it wrote at start.
+      s.write('${jsonEncode({'cmd': 'auth', 'token': _controlToken()})}\n');
       connection = EngineConnection.connected;
       error = null;
       notifyListeners();
@@ -213,6 +216,19 @@ class EngineClient extends ChangeNotifier {
     _attempts = _engineExited || Platform.isLinux ? 0 : 1;
     notifyListeners();
     _retry = Timer(const Duration(seconds: 1), _connect);
+  }
+
+  /// The engine's control token, from profiles/control.token ('' until the
+  /// engine has written it; the engine then drops us and we retry).
+  String _controlToken() {
+    final root = _findRoot();
+    if (root == null) return '';
+    final f = File('$root${Platform.pathSeparator}profiles${Platform.pathSeparator}control.token');
+    try {
+      return f.existsSync() ? f.readAsStringSync().trim() : '';
+    } on FileSystemException {
+      return '';
+    }
   }
 
   /// The engine lives in `root/engine` with profiles in `root/profiles`, where
@@ -345,18 +361,20 @@ class EngineClient extends ChangeNotifier {
   /// Windows Audio, which invalidates every playing stream, so the engine is
   /// restarted too. Returns an error message, or null on success.
   Future<String?> restartThx({bool full = false}) async {
-    final root = _findRoot();
-    if (root == null) return 'Could not find tools\\restart_thx.ps1';
     restartingThx = true;
     notifyListeners();
     try {
-      final script = '$root\\tools\\restart_thx.ps1';
-      if (script.contains("'") || script.contains('"')) return 'The openTHX folder path must not contain quotes.';
+      // The elevated command is passed inline (encoded), not as a script file
+      // in this folder that another process could swap before the UAC prompt.
+      final script = "\$ErrorActionPreference = 'Stop'; Restart-Service -Name RzThxSrv -Force"
+          "${full ? '; Restart-Service -Name Audiosrv -Force' : ''}";
+      final utf16 = Uint16List.fromList(script.codeUnits);
+      final encoded = base64.encode(utf16.buffer.asUint8List());
       final result = await Process.run('powershell', [
         '-NoProfile',
         '-Command',
         "\$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList "
-            "'-NoProfile -ExecutionPolicy Bypass -File \"$script\"${full ? ' -Full' : ''}'; exit \$p.ExitCode",
+            "'-NoProfile -EncodedCommand $encoded'; exit \$p.ExitCode",
       ]);
       if (result.exitCode != 0) return 'Restart was cancelled or failed (exit code ${result.exitCode}).';
       if (!full) return null; // the engine's streams are unaffected

@@ -389,5 +389,10 @@ there too; after a WSL build, run `flutter pub get` on Windows again
   that sends 64 KB without a newline; the Linux engine refuses a DLL other
   than the analysed build (OPENTHX_ANY_DLL=1 overrides); check_setup.ps1
   installs VB-Cable only when the downloaded installer is signed by
-  VB-Audio. Still open: the control port has no token (any local user can
-  drive it); restart_thx.ps1 runs elevated from the user-writable folder.
+  VB-Audio. The control port now needs a token first: the engine writes a
+  random one to profiles/control.token (0600) at start and serves nothing
+  until a client sends {"cmd":"auth","token":...}; a client that does not
+  within 5 s is dropped. The app, openthx-ctl and the Python tools
+  (tools/openthx_ctl.py) send it. The elevated THX restart is passed to
+  PowerShell inline (-EncodedCommand), not as a script file in the
+  user-writable folder.

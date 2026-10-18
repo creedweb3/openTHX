@@ -62,7 +62,7 @@ THX's output.
 | `thx_mfx_resampler.h` | engine | engine (portable); `thx_mfx_table_from_dll` runs in the host and sends the 8192-float table once |
 | Settings, profiles, app modes, games table, `spatial_off_*`, protobuf helpers, `status_json`, control server, block mixer, fade, volume ramp | `main_windows.cpp` | moved to `engine/core/` (portable C++17), used by both mains |
 | WASAPI, process loopback, IPolicyConfig, registry import, VB-Cable | `main_windows.cpp`, `app_pipes.h` | replaced by `engine/linux/pw_backend.cpp` |
-| Control protocol (JSON lines, port 47800) | `control_server` | identical; Windows-only fields empty/false |
+| Control protocol (JSON lines, port 47800; first line the token from profiles/control.token) | `control_server` | identical; Windows-only fields empty/false |
 | `test_offline.exe` | Windows | runs unchanged under Wine (bit-exact gate, section 6) |
 
 `AppPipe` holds a `ThxBackend` with the same calls as `ThxApo`; on Linux it is
