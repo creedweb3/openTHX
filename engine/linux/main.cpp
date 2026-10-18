@@ -85,7 +85,8 @@ static int raise_host_thread(pid_t pid, int priority) {
 // converted by packaging/linux/openthx-icon (next to the engine's folder,
 // else on PATH), run off the audio thread, once per app.
 static void save_app_icon(const AppSession &a, const std::string &profiles_dir) {
-    std::string script = "openthx-icon";
+    if (safe_name(a.exe).empty()) return;
+    std::string script = std::string(getenv("HOME") ? getenv("HOME") : "") + "/.local/bin/openthx-icon";  // as setup.sh installs it
     char self[PATH_MAX] = {};
     ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
     if (n > 0) {
@@ -100,7 +101,7 @@ static void save_app_icon(const AppSession &a, const std::string &profiles_dir) 
         }
     }
     std::string out = join(join(profiles_dir, "icons"), a.exe + ".png");
-    if (access(out.c_str(), F_OK) == 0) return;
+    if (access(out.c_str(), F_OK) == 0 || access(script.c_str(), X_OK) != 0) return;
     std::thread([script, exe = a.exe, pid = a.process, icon = a.icon, bin = a.binary, out]() {
         pid_t child = fork();
         if (child == 0) {
@@ -159,6 +160,14 @@ int main(int argc, char **argv) {
     host.async = true;  // the worker never waits for an instance to load or start
     fprintf(stderr, "openthx: THX host up, DLL sha256 %02x%02x%02x%02x..., MXCSR %04x\n", host.dll_sha256[0], host.dll_sha256[1],
             host.dll_sha256[2], host.dll_sha256[3], host.mxcsr);
+    {   // Only the analysed build of the DLL (the one every result was measured with).
+        static const uint8_t kDllSha[32] = {0x64, 0xee, 0xbc, 0x3c, 0xe3, 0x2c, 0x59, 0x27, 0x20, 0xdf, 0xe7, 0x95, 0xf1, 0x30, 0x99, 0xd5,
+                                            0x19, 0x1e, 0x64, 0xb4, 0x35, 0xf8, 0x40, 0x9f, 0x30, 0xcc, 0x26, 0x8e, 0x8b, 0x0e, 0xa8, 0x6c};
+        if (memcmp(host.dll_sha256, kDllSha, 32) != 0 && !getenv("OPENTHX_ANY_DLL")) {
+            fprintf(stderr, "openthx: this is not the analysed RZTHXHPAPO.dll (SHA-256 64eebc3c...); OPENTHX_ANY_DLL=1 runs it anyway\n");
+            return 1;
+        }
+    }
 
     RazerSnapshot razer(razer_dir);
     PwAudio audio(host, profiles_dir);

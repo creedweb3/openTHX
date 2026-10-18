@@ -31,7 +31,7 @@ class Pb {
           i += 8;
         case 2:
           final (len, next) = _varint(bytes, i);
-          if (next < 0 || next + len > bytes.length) return Pb(out);
+          if (next < 0 || len < 0 || len > bytes.length - next) return Pb(out);
           out.add(PbField(tag, 2, Uint8List.fromList(bytes.sublist(next, next + len))));
           i = next + len;
         case 5:

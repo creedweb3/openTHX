@@ -16,9 +16,12 @@ Engine::Engine(AudioBackend &audio, RazerSource &razer, const std::string &profi
     st.profiles_dir = profiles_dir;
 }
 
-std::string Engine::profile_path(const std::string &name) const { return join(profiles_dir_, name + ".pb"); }
+std::string Engine::profile_path(const std::string &name) const {
+    return safe_name(name).empty() ? "" : join(profiles_dir_, name + ".pb");
+}
 
 std::string Engine::app_path(const std::string &app, const std::string &mode) const {
+    if (safe_name(app).empty() || safe_name(mode).empty()) return "";
     return join(join(profiles_dir_, "apps"), app + "." + mode + ".pb");
 }
 

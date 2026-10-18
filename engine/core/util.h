@@ -32,6 +32,10 @@ uint64_t now_ms();
 bool less_nocase(const std::string &a, const std::string &b);
 
 std::string json_escape(const std::string &s);
+// A name that is safe as a file name part and as a line of apps.txt: no
+// path separators, drive colons, '=', control characters, and not "." or
+// "..". Returns "" when the name is not.
+std::string safe_name(const std::string &s);
 // Value of a top-level "key" in a flat JSON object: string contents or the raw
 // token (number, true, false). Enough for the engine's own control messages.
 std::string json_get(const std::string &msg, const std::string &key);

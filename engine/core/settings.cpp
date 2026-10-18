@@ -13,9 +13,9 @@ void load_app_modes(State &st) {
     for (auto &l : read_lines(join(st.profiles_dir, "apps.txt"))) {
         size_t eq = l.find('=');
         if (eq == std::string::npos) continue;
-        std::string mode = l.substr(eq + 1);
+        std::string mode = l.substr(eq + 1), app = safe_name(l.substr(0, eq));
         if (mode == "crisp") mode = "stereo";  // an old mode: with the virtualizer off THX renders both the same
-        st.app_modes[l.substr(0, eq)] = mode;
+        if (!app.empty() && !safe_name(mode).empty()) st.app_modes[app] = mode;
     }
 }
 

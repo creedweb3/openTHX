@@ -1,6 +1,7 @@
 #include "control.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -29,11 +30,12 @@ namespace openthx {
 std::string status_json(State &st) {
     std::lock_guard<std::mutex> g(st.lock);
     char nums[512];
+    auto num = [](float v) { return std::isfinite(v) ? v : 0.0f; };  // JSON has no nan or inf
     snprintf(nums, sizeof(nums),
              "\"in_peak\":%.4f,\"out_peak\":%.4f,\"gain\":%.4f,\"underruns\":%u,\"glitches\":%u,"
              "\"hp_peak\":%.4f,\"hp_rms_db\":%.2f,\"hp_volume\":%.4f,\"hp_volume_db\":%.2f,\"app_volume\":%.4f",
-             st.in_peak, st.out_peak, st.gain, st.underruns, st.glitches, st.hp_peak, st.hp_rms_db, st.hp_volume, st.hp_volume_db,
-             st.app_volume);
+             num(st.in_peak), num(st.out_peak), num(st.gain), st.underruns, st.glitches, num(st.hp_peak), num(st.hp_rms_db), num(st.hp_volume),
+             num(st.hp_volume_db), num(st.app_volume));
     std::string profiles, apps, outputs;
     for (auto &o : st.outputs) outputs += (outputs.empty() ? "\"" : ",\"") + json_escape(o) + "\"";
     for (auto &p : st.profiles) profiles += (profiles.empty() ? "\"" : ",\"") + json_escape(p) + "\"";
@@ -121,6 +123,7 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
         if (c == INVALID_SOCKET) continue;
         std::string buf;
         uint64_t last = 0;
+        bool first = true;  // the first line must be a command, not an HTTP request from a web page
         while (!quit) {
             if (now_ms() - last >= 200) {
                 std::string s = status_json(st);
@@ -136,14 +139,22 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
             int n = recv(c, tmp, sizeof(tmp), 0);
             if (n <= 0) break;
             buf.append(tmp, n);
+            if (buf.size() > 65536) break;  // no line that long is a command
+            if (first && buf.size() >= 4 && buf[0] != '{') break;  // "GET /", "POST /": a web page, not the app
             size_t nl;
-            while ((nl = buf.find('\n')) != std::string::npos) {
+            bool drop = false;
+            while (!drop && (nl = buf.find('\n')) != std::string::npos) {
                 std::string msg = buf.substr(0, nl);
                 buf.erase(0, nl + 1);
+                if (first && msg.rfind("{", 0) != 0) {
+                    drop = true;
+                    break;
+                }
+                first = false;
                 std::string cmd = json_get(msg, "cmd"), reply;
                 {
                     std::lock_guard<std::mutex> g(st.lock);
-                    if (cmd == "set_profile") st.pending_profile = json_get(msg, "name");
+                    if (cmd == "set_profile") st.pending_profile = safe_name(json_get(msg, "name"));
                     else if (cmd == "set_mode") {
                         // Switch the system's output: openTHX's input for
                         // openTHX/stereo, THX Spatial for real THX. The mode
@@ -161,24 +172,30 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                                 base64_encode(st.stream) + "\",\"device\":\"" + base64_encode(st.device) + "\",\"comm\":\"" +
                                 base64_encode(st.comm) + "\"}\n";
                     } else if (cmd == "set_settings") {
-                        st.next_stream = base64_decode(json_get(msg, "stream"));
-                        st.next_device = base64_decode(json_get(msg, "device"));
-                        // Comm settings hold Vocal Clarity, which THX applies to every stream.
-                        st.next_comm = base64_decode(json_get(msg, "comm"));
-                        if (st.next_comm.empty()) st.next_comm = st.comm;
-                        std::string name = json_get(msg, "name");
-                        st.next_name = name.empty() ? st.profile : name;
-                        st.pending_blobs = !st.next_stream.empty();
+                        Blob stream = base64_decode(json_get(msg, "stream")), device = base64_decode(json_get(msg, "device")),
+                             comm = base64_decode(json_get(msg, "comm"));
+                        // THX reads at most 4096 bytes of each (thx_apo.cpp); longer ones are not settings.
+                        if (stream.size() <= 4096 && device.size() <= 4096 && comm.size() <= 4096) {
+                            st.next_stream = stream;
+                            st.next_device = device;
+                            // Comm settings hold Vocal Clarity, which THX applies to every stream.
+                            st.next_comm = comm.empty() ? st.comm : comm;
+                            std::string name = json_get(msg, "name");
+                            st.next_name = name.empty() ? st.profile : name;
+                            st.pending_blobs = !st.next_stream.empty();
+                        }
                     } else if (cmd == "set_app_mode") {
-                        std::string app = json_get(msg, "app");
-                        st.mode_changes.push_back({app, effective_mode(st, app)});
-                        st.app_modes[app] = json_get(msg, "mode");
-                        add_known_app(st, app);
-                        save_app_modes(st);
-                        st.auto_dirty = true;
+                        std::string app = safe_name(json_get(msg, "app")), mode = safe_name(json_get(msg, "mode"));
+                        if (!app.empty() && !mode.empty()) {
+                            st.mode_changes.push_back({app, effective_mode(st, app)});
+                            st.app_modes[app] = mode;
+                            add_known_app(st, app);
+                            save_app_modes(st);
+                            st.auto_dirty = true;
+                        }
                     } else if (cmd == "remove_app") {  // forget an app (Razer's close icon on inactive apps)
-                        std::string app = json_get(msg, "app");
-                        if (std::find(st.active_apps.begin(), st.active_apps.end(), app) == st.active_apps.end()) {
+                        std::string app = safe_name(json_get(msg, "app"));
+                        if (!app.empty() && std::find(st.active_apps.begin(), st.active_apps.end(), app) == st.active_apps.end()) {
                             st.app_modes.erase(app);
                             st.known_apps.erase(std::remove(st.known_apps.begin(), st.known_apps.end(), app), st.known_apps.end());
                             save_app_modes(st);
@@ -196,6 +213,7 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                 }
                 if (!reply.empty() && send(c, reply.data(), (int)reply.size(), kSendFlags) <= 0) break;
             }
+            if (drop) break;
         }
         closesocket(c);
     }

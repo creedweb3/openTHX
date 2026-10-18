@@ -10,6 +10,12 @@
 # Writes nothing when no icon is found; openTHX then shows the app's initial.
 set -u
 exe=$1 pid=$2 icon=${3:-} bin=${4:-} out=$5
+# The names come from the app's own stream properties: names only, no paths.
+case $exe in */*|.|..|"") exit 1 ;; esac
+case $icon in */*) icon="" ;; esac
+case $bin in */*) bin=${bin##*/} ;; esac
+case $pid in *[!0-9]*) pid="" ;; esac
+case $out in */icons/*.png) ;; *) exit 1 ;; esac
 [ -e "$out" ] && exit 0
 mkdir -p "$(dirname "$out")"
 IFS=: read -ra dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
@@ -35,7 +41,7 @@ fi
 
 find_icon() {  # the best file for icon name $1
     local n=$1 d s t
-    case $n in /*) [ -r "$n" ] && echo "$n"; return ;; esac
+    case $n in */*) return ;; esac  # a name in the icon folders only
     for d in "${dirs[@]}"; do
         for s in 64x64 48x48 128x128 256x256 96x96 32x32; do
             for t in "$d"/icons/*/"$s"/apps/"$n".png; do [ -r "$t" ] && { echo "$t"; return; }; done

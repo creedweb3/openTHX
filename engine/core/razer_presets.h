@@ -57,7 +57,7 @@ struct Msg {
                 memcpy(&x.v, b.data() + i, n);
                 i += n;
             } else if (x.wt == 2) {
-                if (!varint(b, i, v) || i + v > b.size()) break;
+                if (!varint(b, i, v) || v > b.size() - i) break;
                 x.bytes = b.substr(i, (size_t)v);
                 i += (size_t)v;
             } else {

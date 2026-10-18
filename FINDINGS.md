@@ -353,3 +353,41 @@ compares loopback recordings of the headphones; offline renders with
   measuring step; removing the 44k sink moved playback to "Switch HP", and
   it returned when the sink came back. L5 8/8; L4 7/8 and 8/8 with
   loud_noise crisp alone 3/3 (its known flake).
+
+## Linux on real headphones, music A/B and hardening (2026-10-18)
+
+The Px7 S3 on its USB cable was passed into WSL2 (usbipd-win 9-1, kernel
+snd-usb-audio; PipeWire needs pipewire-audio for its ALSA plugin, and in
+WSL `/run/user/0/pulse/native` belongs to WSLg, so pipewire-pulse runs on
+`unix:/tmp/pw-pulse` and Brave is started with that PULSE_SERVER). Flutter
+3.47.7 is installed in WSL (~/Tools/flutter), so the Linux app builds
+there too; after a WSL build, run `flutter pub get` on Windows again
+(.dart_tool is shared).
+
+- Live Linux A/B with music (tools/linux_m4/run_l4.sh with L4_HP=<Px7
+  sink>, L4_CASES=music, L4_DIRECT=0; a 30 s raw clip recorded off the
+  cable on Windows, Windows references by captures/reference/test_offline.exe):
+  Stereo equal for 1,438,417 frames (45 ms app to headphones), THX
+  Spatial Audio equal for all 1,438,560 frames (60 ms). The first spatial
+  run differed because Brave was still streaming into openTHX during it.
+- The at-your-ears meter and volume were missing on Linux (never filled);
+  now measured in the output callback and read from the sink's Props. A
+  NaN in it broke the status JSON and froze the app; the JSON now never
+  carries nan/inf, and non-finite samples are zeroed before the device.
+- A live calibration edit does not silence THX: offline, a distance edit
+  mid-stream keeps -3 to -5 dB rms on both the Windows DLL and the Wine
+  host (engine/test_live_edit.cpp). The user's silence was the frozen app.
+- Hardening after a code review: app, profile and mode names are checked
+  (safe_name: no separators, ':', '=', control characters) at the control
+  port, in apps.txt and before any path is built; the Linux backend takes
+  the base name of the stream's binary and a numeric pid; the icon script
+  refuses paths and writes only under icons/; the protobuf parser's
+  length check no longer overflows (an 11-byte blob hung it); JSON escapes
+  control bytes and bad UTF-8, and the app skips lines it cannot parse;
+  settings blobs over 4096 bytes are refused; the control port drops a
+  connection whose first line is not JSON (a web page's HTTP request) or
+  that sends 64 KB without a newline; the Linux engine refuses a DLL other
+  than the analysed build (OPENTHX_ANY_DLL=1 overrides); check_setup.ps1
+  installs VB-Cable only when the downloaded installer is signed by
+  VB-Audio. Still open: the control port has no token (any local user can
+  drive it); restart_thx.ps1 runs elevated from the user-writable folder.

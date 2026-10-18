@@ -163,9 +163,14 @@ class EngineClient extends ChangeNotifier {
       connection = EngineConnection.connected;
       error = null;
       notifyListeners();
-      s.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(
+      s.cast<List<int>>().transform(const Utf8Decoder(allowMalformed: true)).transform(const LineSplitter()).listen(
         (line) {
-          final msg = jsonDecode(line) as Map<String, dynamic>;
+          final Map<String, dynamic> msg;
+          try {
+            msg = jsonDecode(line) as Map<String, dynamic>;
+          } catch (_) {
+            return; // not a message of the engine's: skip the line, keep the connection
+          }
           switch (msg['type']) {
             case 'status':
               final previous = status;
@@ -346,6 +351,7 @@ class EngineClient extends ChangeNotifier {
     notifyListeners();
     try {
       final script = '$root\\tools\\restart_thx.ps1';
+      if (script.contains("'") || script.contains('"')) return 'The openTHX folder path must not contain quotes.';
       final result = await Process.run('powershell', [
         '-NoProfile',
         '-Command',

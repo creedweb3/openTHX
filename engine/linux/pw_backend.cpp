@@ -604,6 +604,9 @@ std::string PwAudio::app_exe(const Node &n) const {
         return it == n.props.end() ? std::string() : it->second;
     };
     std::string bin = get(PW_KEY_APP_PROCESS_BINARY), pid = get(PW_KEY_APP_PROCESS_ID);
+    // Both are set by the app itself: a base name only, and a number only.
+    bin = safe_name(bin.substr(bin.find_last_of("\\/") + 1));
+    if (pid.find_first_not_of("0123456789") != std::string::npos) pid.clear();
     if (ends_with_nocase(bin, ".exe")) return bin;
     if (!pid.empty() && (bin.empty() || bin.find("wine") != std::string::npos || bin.find("preloader") != std::string::npos)) {
         std::string cmd;
@@ -616,14 +619,15 @@ std::string PwAudio::app_exe(const Node &n) const {
         for (size_t at = 0; at < cmd.size();) {
             std::string arg = cmd.c_str() + at;
             at += arg.size() + 1;
-            if (ends_with_nocase(arg, ".exe")) return arg.substr(arg.find_last_of("\\/") + 1);
+            if (ends_with_nocase(arg, ".exe") && !safe_name(arg.substr(arg.find_last_of("\\/") + 1)).empty())
+                return safe_name(arg.substr(arg.find_last_of("\\/") + 1));
         }
     }
     auto alias = aliases_.find(bin);
     if (alias != aliases_.end()) return alias->second;
     if (!bin.empty()) return bin;
-    std::string name = get(PW_KEY_APP_NAME);
-    return name.empty() ? n.name : name;
+    std::string name = safe_name(get(PW_KEY_APP_NAME));
+    return name.empty() ? (safe_name(n.name).empty() ? "app" : n.name) : name;
 }
 
 std::vector<AppSession> PwAudio::apps() {
@@ -835,15 +839,17 @@ void PwAudio::play(uint32_t n) {
     size_t got = primed_ ? out.pop(play_.data(), want) : 0;
     std::fill(play_.begin() + got, play_.begin() + want, 0.0f);
     float peak = hp_peak_.load(std::memory_order_relaxed), ms = hp_mean_sq_.load(std::memory_order_relaxed);
-    const float a = 1.0f / (3.0f * out_rate);
+    const float rate = out_rate > 0 ? (float)out_rate : 48000.0f, a = 1.0f / (3.0f * rate);
     for (uint32_t f = 0; f < n; f++) {
         float x = play_[f * 2], y = play_[f * 2 + 1];
+        if (!std::isfinite(x)) x = 0;  // never send NaN or inf to the device
+        if (!std::isfinite(y)) y = 0;
         if (l) l[f] = x;
         if (r) r[f] = y;
         peak = std::max(peak, std::max(fabsf(x), fabsf(y)));
         ms += ((x * x + y * y) * 0.5f - ms) * a;
     }
-    hp_peak_.store(peak * powf(0.001f, n / (0.3f * out_rate)), std::memory_order_relaxed);
+    hp_peak_.store(peak * powf(0.001f, n / (0.3f * rate)), std::memory_order_relaxed);
     hp_mean_sq_.store(ms, std::memory_order_relaxed);
     if (primed_ && got < want) {
         primed_ = false;

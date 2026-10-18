@@ -1285,6 +1285,7 @@ class _AppsPageState extends State<AppsPage> {
   static final Set<String> _withLogo = {};
 
   File? _logo(String exe) {
+    if (exe.contains('/') || exe.contains('\\') || exe.startsWith('.')) return null; // a name, never a path
     final root = EngineClient.root;
     if (root == null) return null;
     final f = File([root, 'profiles', 'icons', '$exe.png'].join(Platform.pathSeparator));

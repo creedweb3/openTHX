@@ -70,11 +70,37 @@ bool less_nocase(const std::string &a, const std::string &b) {
 
 std::string json_escape(const std::string &s) {
     std::string out;
-    for (char c : s) {
-        if (c == '"' || c == '\\') out += '\\';
-        out += c;
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += (char)c;
+        } else if (c < 0x20 || c == 0x7f) {  // control characters: the status is one line per message
+            char esc[8];
+            snprintf(esc, sizeof(esc), "\\u%04x", c);
+            out += esc;
+        } else if (c < 0x80) {
+            out += (char)c;
+        } else {  // a UTF-8 sequence, or a stray byte that would break the decoder
+            size_t n = (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 0;
+            bool ok = n && i + n <= s.size();
+            for (size_t k = 1; ok && k < n; k++) ok = ((unsigned char)s[i + k] & 0xc0) == 0x80;
+            if (ok) {
+                out.append(s, i, n);
+                i += n - 1;
+            } else {
+                out += '?';
+            }
+        }
     }
     return out;
+}
+
+std::string safe_name(const std::string &s) {
+    if (s.empty() || s == "." || s == ".." || s.size() > 255) return "";
+    for (unsigned char c : s)
+        if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':' || c == '=') return "";
+    return s;
 }
 
 std::string json_get(const std::string &msg, const std::string &key) {

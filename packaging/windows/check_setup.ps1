@@ -113,6 +113,11 @@ function Repair($item) {
             Invoke-WebRequest -UseBasicParsing -Uri $vbUrl -OutFile $zip
             Expand-Archive $zip (Join-Path $dir 'pack')
             $setup = Join-Path $dir 'pack\VBCABLE_Setup_x64.exe'
+            # Only VB-Audio's own signed installer gets the admin prompt.
+            $sig = Get-AuthenticodeSignature $setup
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'VB-Audio|Vincent Burel') {
+                throw "the downloaded vb-cable installer is not signed by VB-Audio ($($sig.Status)); not installing it"
+            }
             # -i -h: VB-Audio's silent install. The UAC prompt is the admin step.
             $p = Start-Process $setup -ArgumentList '-i', '-h' -Verb RunAs -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "vb-cable setup failed (exit $($p.ExitCode))" }

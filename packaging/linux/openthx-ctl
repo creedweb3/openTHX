@@ -18,7 +18,7 @@ set -uo pipefail
 
 port=${OPENTHX_PORT:-47800}
 waybar_signal=9  # "signal" of custom/openthx in the Waybar config
-state=${XDG_RUNTIME_DIR:-/tmp}/openthx-ctl
+state=${XDG_RUNTIME_DIR:-$HOME/.cache}/openthx-ctl
 mkdir -p "$state"
 
 status=''

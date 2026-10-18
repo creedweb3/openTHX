@@ -17,7 +17,9 @@
 # Spatial Audio and crisp settings are those of the renders.
 # Creates the stand-in headphones "test-hp" (a null sink) if missing. Needs
 # what run_l3.sh needs. L4_KEEP=<dir> keeps the dumps, recordings and log there;
-# L4_ONLY="loud_noise.spatial ..." runs only those.
+# L4_ONLY="loud_noise.spatial ..." runs only those. L4_HP=<sink node.name>
+# plays to real headphones instead of the stand-in (audible); L4_CASES
+# replaces the case list ("signal:channels:exe:mode ...").
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 engine="$here/../../engine"
@@ -31,12 +33,17 @@ cp "$kit/spatial.pb" "$kit/device.pb" "$kit/comm.pb" "$work/profiles/"
 # An app not in apps.txt plays in Stereo.
 echo "Game71.exe=spatial" >> "$work/profiles/apps.txt"
 echo "L4Crisp.exe=crisp" >> "$work/profiles/apps.txt"
+echo "MusicSpatial.exe=spatial" >> "$work/profiles/apps.txt"
+echo "MusicStereo.exe=stereo" >> "$work/profiles/apps.txt"
+hp=${L4_HP:-test-hp}
 
-pw-cli ls Node | grep -q 'node.name = "test-hp"' ||
+[ "$hp" != test-hp ] || pw-cli ls Node | grep -q 'node.name = "test-hp"' ||
     pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=test-hp node.description="Test Headphones"
         media.class=Audio/Sink audio.channels=2 audio.position=[FL FR] audio.rate=48000 object.linger=true priority.driver=2000 }' >/dev/null
+# --out takes the sink's description.
+hp_desc=$(pw-cli ls Node | grep -A12 "node.name = \"$hp\"" | sed -n 's/.*node.description = "\(.*\)"/\1/p' | head -1)
 
-OPENTHX_DUMP="$work/dump" "$engine/linux/openthx-engine" --profiles "$work/profiles" --out test-hp </dev/null >"$work/engine.log" 2>&1 &
+OPENTHX_DUMP="$work/dump" "$engine/linux/openthx-engine" --profiles "$work/profiles" --out "${hp_desc:-$hp}" </dev/null >"$work/engine.log" 2>&1 &
 eng=$!
 trap 'kill -TERM $eng 2>/dev/null; wait $eng 2>/dev/null; [ -n "${L4_KEEP:-}" ] && cp -r "$work/." "$L4_KEEP"; rm -rf "$work"' EXIT
 for i in $(seq 50); do grep -q "control on" "$work/engine.log" && break; sleep 0.1; done
@@ -51,7 +58,7 @@ play() {
     local name=$1 file="$kit/l4/in/$2.f32" ch=$3 exe=$4 target=${5:-} before secs
     before=$(grep -c ' stopped$' "$work/engine.log")
     secs=$(echo "$(stat -c %s "$file") / 4 / $ch / 48000 + 3" | bc)
-    "$engine/linux/test_pw" record "$work/$name.rec.f32" "$secs" --target test-hp 2>"$work/$name.rec.log" &
+    "$engine/linux/test_pw" record "$work/$name.rec.f32" "$secs" --target "$hp" 2>"$work/$name.rec.log" &
     local rec=$!
     sleep 0.3
     "$engine/linux/test_pw" play "$file" "$ch" --binary "$exe" --name "${exe%.exe}" --align 480 \
@@ -60,9 +67,10 @@ play() {
     wait $rec
 }
 
-for c in loud_noise:2:Game71.exe:spatial quiet_music:2:Game71.exe:spatial transients:2:Game71.exe:spatial \
-         mono:2:Game71.exe:spatial silence_reset:2:Game71.exe:spatial surround_71:8:Game71.exe:spatial \
-         loud_noise:2:L4Crisp.exe:crisp quiet_music:2:L4Crisp.exe:crisp; do
+cases=${L4_CASES:-"loud_noise:2:Game71.exe:spatial quiet_music:2:Game71.exe:spatial transients:2:Game71.exe:spatial
+         mono:2:Game71.exe:spatial silence_reset:2:Game71.exe:spatial surround_71:8:Game71.exe:spatial
+         loud_noise:2:L4Crisp.exe:crisp quiet_music:2:L4Crisp.exe:crisp"}
+for c in $cases; do
     IFS=: read -r sig ch exe mode <<< "$c"
     [ -z "${L4_ONLY:-}" ] || [[ " $L4_ONLY " == *" $sig.$mode "* ]] || continue
     play "$sig.$mode" "$sig" "$ch" "$exe"
@@ -75,10 +83,12 @@ for c in loud_noise:2:Game71.exe:spatial quiet_music:2:Game71.exe:spatial transi
 done
 
 # The graph alone: a stream straight to the headphones, recorded the same way.
-play direct loud_noise 2 Direct.exe test-hp
+if [ "${L4_DIRECT:-1}" = 1 ]; then  # L4_DIRECT=0 skips it (loud noise on real headphones)
+play direct loud_noise 2 Direct.exe "$hp"
 r=$(python3 "$here/l4_compare.py" "$work/direct.rec.f32" "$kit/l4/in/loud_noise.f32" "$kit/l4/in/loud_noise.f32" 2 "$kit/l4/in/loud_noise.f32" 2 \
     "$(tick "$work/direct.play.log")" "$(tick "$work/direct.rec.log")")
 echo "INFO direct to the headphones (no openTHX): $r"
+fi
 
 kill -TERM $eng; wait $eng
 grep -E "stats|underrun|real time|THX instance" "$work/engine.log"
