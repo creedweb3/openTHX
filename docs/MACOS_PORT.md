@@ -1,0 +1,114 @@
+# openTHX on macOS: design and work plan
+
+Branch `macos`, started 2026-10-18 from `milestone-2` (Windows and Linux
+done). Everything here reuses the Linux port (docs/LINUX_PORT.md): the
+engine core, the Wine THX host and its pipe IPC, the Flutter app. What is
+new is the audio backend (CoreAudio instead of PipeWire) and the packaging.
+
+## 1. What carries over unchanged
+
+| Part | Linux | macOS |
+|---|---|---|
+| THX DLL | RZTHXHPAPO.dll under Wine | same DLL, same host (engine/wine/thxhost.cpp built with mingw), Wine for macOS |
+| Engine <-> host IPC | pipes, `ThxRemote` (engine/linux/thx_remote.cpp) | same, no change (POSIX) |
+| Engine core | engine/core | same |
+| Control port and token | 127.0.0.1:47800, profiles/control.token | same |
+| Flutter app | GTK runner | macOS runner (Flutter's own); window chrome and a menu-bar item to add |
+| Settings, presets, A/B tools | all | all (tools run on the Windows PC against the recorded references) |
+
+## 2. The audio backend (the real work)
+
+macOS has no per-process loopback like Windows' and no PipeWire graph. The
+Linux shape applies: apps play into a virtual output device; the engine
+reads it, runs THX per app, and plays to the headphones.
+
+- **Virtual device.** A CoreAudio HAL plug-in (AudioServerPlugIn) named
+  "openTHX", 8 channels, 48 kHz, as the VB-Cable and the PipeWire null sink
+  are. Options: ship our own (Apple's sample code "SimpleAudioDriver",
+  about 1500 lines of C; signed, installed under
+  /Library/Audio/Plug-Ins/HAL with admin rights), or depend on BlackHole
+  (MIT, 2ch/16ch builds) for the first milestones and write ours later.
+  Start with BlackHole 16ch to get audio flowing; our own driver is M4.
+- **Per-app identification.** CoreAudio does not tell who is playing into
+  a device. Two sources: (a) macOS 14.2+ `CATap` / `AudioHardwareCreateProcessTap`
+  gives per-process capture of any app's output, no virtual device needed
+  at all, with the process' pid; this is the Windows-like path and the
+  preferred one when the Mac runs Sonoma 14.2 or later. (b) Older macOS:
+  the virtual device plus `AudioObjectPropertyProcessIsRunningOutput`
+  per process gives "who is playing" but not separate streams, so all
+  apps share one THX instance, as a plain Stereo device. Decision: build
+  (a); support (b) only as a fallback with one instance.
+- **Output.** An `AudioUnit` (kAudioUnitSubType_HALOutput) on the headphones
+  at the device's rate; THX's MFX resampler path from Linux Mode B covers
+  44.1 kHz devices (Bluetooth Px7).
+- **Following the default device, device changes.** `kAudioHardwarePropertyDefaultOutputDevice`
+  listeners, as the Windows backend polls and the Linux one subscribes.
+- **Real time.** The engine's worker thread gets a time-constraint policy
+  (`thread_policy_set` THREAD_TIME_CONSTRAINT_POLICY), the CoreAudio IO
+  thread already is.
+
+Files: `engine/macos/ca_backend.{h,cpp}` (AudioBackend, like
+pw_backend), `engine/macos/main.cpp` (like linux/main.cpp), `engine/macos/build.sh`
+(clang++, frameworks CoreAudio AudioToolbox AudioUnit CoreFoundation).
+
+## 3. Wine on macOS
+
+- Apple Silicon: Wine 10 (Homebrew `wine-stable`, or Gcenx's wine-crossover)
+  runs x86-64 Windows programs through Rosetta 2. The host and the DLL are
+  x86-64; the THX DLL needs SSE4.1/AVX? (checked on Linux: MXCSR 1F80,
+  XCR0 7; Rosetta supports SSE4.2 and AVX as of macOS 15). Verify first:
+  spike S1-mac = run captures/reference under Wine on the Mac and compare
+  hashes, exactly as tools/wine_m2/run_l0_l1.sh does on Linux.
+- Intel Mac: native, no Rosetta.
+- Bit-exactness caveat: the DLL's math (Intel IPP) picks its code path by
+  cpuid (docs/LINUX_PORT.md section 3). A different CPU, or Rosetta's
+  feature set, can pick another path and change the last bits. Linux was
+  exact because it ran on the same PC. On a Mac the honest bar is: equal
+  to a Windows render made with the same IPP path, else "within the
+  rounding floor" measured by the A/B tools, with the reason recorded.
+- The prefix lives in ~/Library/Application Support/openthx/wine, with the
+  Wine audio drivers off (the host never opens audio), as setup.sh does.
+
+## 4. App and packaging
+
+- Flutter macOS build (`flutter build macos`), the existing rice UI. Menu
+  bar item (tray) via a small Swift addition to the runner, like the
+  Windows tray. Window chrome: macOS' own traffic lights; the custom
+  header stays for the tabs.
+- `packaging/macos/setup.sh`: Homebrew wine, the Wine prefix with the DLL
+  (SHA-256 checked), the HAL plug-in or BlackHole, a LaunchAgent
+  (`~/Library/LaunchAgents/com.openthx.engine.plist`) for "start at login".
+- The app bundle: openTHX.app with the engine, the host exe and the DLL
+  inside Contents/Resources; unsigned, personal use ("open anyway").
+
+## 5. Verification (same bar as Linux)
+
+| Test | Pass |
+|---|---|
+| S1-mac: DLL under Wine on the Mac, the reference kit | hashes equal to Windows |
+| C1: offline engine render through the Wine host (test_offline_remote built for macOS) | byte-identical |
+| C2: live, music clip played by a test app into the tap, recorded off the output unit | bit-identical to the Windows render after alignment (L4's compare) |
+| C3: Bluetooth Px7 at 44.1 kHz | bit-identical content (L5) |
+| C4: two apps, one in Stereo one in THX Spatial Audio | each its own instance |
+| C5: default-device follow, device unplug/replug | no silence beyond a switch, as the Windows test |
+| C6: setup.sh on a clean user, app from the bundle | runs |
+
+## 6. Milestones
+
+| | What | Needs |
+|---|---|---|
+| M0 | Spike: Wine on the Mac runs the DLL byte-exact; CATap captures an app per pid | a Mac (any), 1 day |
+| M1 | Engine builds on macOS with a stub backend; host talks over pipes; C1 | 1-2 days |
+| M2 | CoreAudio backend Mode A (48 kHz): tap per app, output unit; C2, C4 | 4-6 days |
+| M3 | Mode B (44.1 kHz devices), default follow; C3, C5 | 2 days |
+| M4 | Own HAL plug-in only if the tap path cannot cover a case; else skip | 3 days |
+| M5 | App: macOS runner, menu bar item, setup.sh, LaunchAgent, bundle; C6 | 2-3 days |
+
+## 7. How to work without a Mac on the desk
+
+GitHub Actions macOS runners (Apple Silicon, macOS 14/15) can build the
+engine, the host (mingw via Homebrew) and the Flutter app, install Wine
+with Homebrew, and run S1-mac, C1 and even C2 headless with a virtual
+device. Listening tests and Bluetooth need a real Mac in hand. The plan
+is: develop here, build and run the offline tests in Actions on each push
+to `macos`, and do the live tests on the user's Mac when there is one.
