@@ -155,12 +155,18 @@ class EngineClient extends ChangeNotifier {
   Timer? _retry;
   int _attempts = 0;
 
+  /// The engine's last lines of stderr, shown when it does not start.
+  final List<String> engineLog = [];
+  bool _gotStatus = false; // on this connection
+  int _dropsWithoutStatus = 0; // a leftover engine (another token) drops us at once
+
   Future<void> start() => _connect();
 
   Future<void> _connect() async {
     try {
       final s = await Socket.connect(InternetAddress.loopbackIPv4, port, timeout: const Duration(milliseconds: 500));
       _socket = s;
+      _gotStatus = false;
       // The engine serves nothing until it gets the token it wrote at start.
       s.write('${jsonEncode({'cmd': 'auth', 'token': _controlToken()})}\n');
       connection = EngineConnection.connected;
@@ -176,6 +182,8 @@ class EngineClient extends ChangeNotifier {
           }
           switch (msg['type']) {
             case 'status':
+              _gotStatus = true;
+              _dropsWithoutStatus = 0;
               final previous = status;
               status = EngineStatus.fromJson(msg);
               if (status.profile != previous.profile || status.settingsVersion != previous.settingsVersion) settingsVersion++;
@@ -204,9 +212,40 @@ class EngineClient extends ChangeNotifier {
     }
   }
 
+  /// Try again from scratch, as the engine box's button asks.
+  Future<void> startEngine() async {
+    _retry?.cancel();
+    _socket?.destroy();
+    _socket = null;
+    error = null;
+    engineLog.clear();
+    connection = EngineConnection.starting;
+    notifyListeners();
+    // A leftover engine (from an app that was killed) holds the port and
+    // makes every new one stop; clear the way, then start afresh.
+    try {
+      await (Platform.isWindows
+          ? Process.run('taskkill', ['/IM', 'openthx-engine.exe', '/F'])
+          : Process.run('pkill', ['-x', 'openthx-engine']));
+    } on ProcessException {
+      // no such tool: the launch below still tries
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    _engineExited = true;
+    _attempts = 0;
+    _connect();
+  }
+
   void _lost() {
     if (restartingThx || _quitting) return; // restartThx() reconnects itself
     _socket = null;
+    // Dropped before any status: an engine with another token holds the
+    // port (left over from an app that was killed). Twice, and it goes.
+    if (!_gotStatus && ++_dropsWithoutStatus >= 2) {
+      _dropsWithoutStatus = 0;
+      startEngine();
+      return;
+    }
     connection = EngineConnection.starting;
     // The engine exits when its audio devices go away (sleep, Bluetooth
     // reconnect, audio restart); start a fresh one. If it is still running,
@@ -253,14 +292,18 @@ class EngineClient extends ChangeNotifier {
           [
             '--profiles',
             'profiles',
-            // The Linux engine does not take --managed (it never relaunches itself).
-            if (Platform.isWindows) '--managed',
+            '--managed', // dies with this app, so no engine lingers on the control port
             if (out.isNotEmpty) ...['--out', out],
           ],
           workingDirectory: root,
           environment: Platform.isWindows ? null : _wineEnvironment());
       _engineExited = false;
-      _process!.stderr.transform(utf8.decoder).listen((t) => debugPrint('[engine] $t'));
+      _process!.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen((t) {
+        debugPrint('[engine] $t');
+        engineLog.add(t);
+        if (engineLog.length > 12) engineLog.removeAt(0);
+        if (connection == EngineConnection.failed) notifyListeners();
+      });
       _process!.exitCode.then((_) => _engineExited = true);
     } on ProcessException catch (e) {
       error = 'Could not start the engine: ${e.message}';

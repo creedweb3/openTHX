@@ -519,7 +519,7 @@ Widget _row(BuildContext context, String label, Widget control, {bool last = fal
 
 // ---- Shell ---------------------------------------------------------------------------
 
-enum Section { audio, apps, eq, calibration, games }
+enum Section { audio, apps, eq, calibration, games, settings }
 
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -582,6 +582,7 @@ class _ShellState extends State<Shell> {
                   Section.eq => EqPage(editor: editor),
                   Section.calibration => CalibrationPage(editor: editor),
                   Section.games => GamesPage(engine: engine),
+                  Section.settings => SettingsPage(engine: engine),
                 },
               ),
             ),
@@ -611,6 +612,7 @@ class TopBar extends StatelessWidget {
     Section.eq: 'eq',
     Section.calibration: 'calibration',
     Section.games: 'games',
+    Section.settings: 'settings',
   };
 
   @override
@@ -758,9 +760,7 @@ class _AudioPageState extends State<AudioPage> {
     final p = Rice.of(context);
     final engine = widget.engine;
     final st = engine.status;
-    if (engine.connection == EngineConnection.failed) {
-      return RiceBox(title: 'engine', child: Text((engine.error ?? 'unknown error').toLowerCase(), style: TextStyle(color: p.warn)));
-    }
+    if (engine.connection == EngineConnection.failed) return EngineOffBox(engine: engine);
     final on = st.mode != 'bypass';
 
     final thx = RiceBox(
@@ -886,18 +886,67 @@ class _AudioPageState extends State<AudioPage> {
       ]),
     );
 
+    return Columns(left: _stack([thx, listen, test]), right: _stack([ears, path]));
+  }
+}
+
+/// Why the engine is off, its last words, and a button to try again.
+class EngineOffBox extends StatelessWidget {
+  const EngineOffBox({super.key, required this.engine});
+
+  final EngineClient engine;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    return RiceBox(
+      title: 'engine',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text((engine.error ?? 'unknown error').toLowerCase(), style: TextStyle(color: p.warn)),
+        if (engine.engineLog.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          const Note('the engine said:'),
+          for (final l in engine.engineLog) Text(l.toLowerCase(), style: TextStyle(fontSize: 12, color: p.muted)),
+        ],
+        const SizedBox(height: 10),
+        Row(children: [
+          RiceButton(label: 'start engine', selected: true, onPressed: engine.startEngine),
+          const SizedBox(width: 8),
+          const Expanded(child: Note('stops a leftover engine if one holds the port, then starts a fresh one. settings tab: check setup.')),
+        ]),
+      ]),
+    );
+  }
+}
+
+// ---- Settings ------------------------------------------------------------------------
+
+/// Start with the system, Razer import, quit, THX restart and the setup check.
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key, required this.engine});
+
+  final EngineClient engine;
+
+  @override
+  Widget build(BuildContext context) {
     final system = RiceBox(
       title: 'system',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _row(context, Platform.isLinux ? 'start with login' : 'start with windows', StartWithWindows(engine: engine)),
         _row(context, 'import razer thx settings', RiceButton(label: 'import', onPressed: engine.importRazer)),
-        _row(context, 'quit openthx (stops audio processing)', RiceButton(label: 'quit', onPressed: () => quitOpenThx(engine))),
+        _row(context, 'quit openthx (stops audio processing)', RiceButton(label: 'quit', onPressed: () => quitOpenThx(engine)),
+            last: !Platform.isWindows),
         if (Platform.isWindows) ...[const SizedBox(height: 8), RestartThxButton(engine: engine)],
-        if (Platform.isWindows || Platform.isLinux) ...[const SizedBox(height: 8), SetupCheckPanel(engine: engine)],
       ]),
     );
-
-    return Columns(left: _stack([thx, listen, test]), right: _stack([ears, path, system]));
+    final setup = RiceBox(
+      title: 'setup',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (engine.connection == EngineConnection.failed) ...[EngineOffBox(engine: engine), const SizedBox(height: 8)],
+        SetupCheckPanel(engine: engine),
+      ]),
+    );
+    return Columns(left: _stack([system]), right: _stack([setup]));
   }
 }
 
@@ -1938,12 +1987,11 @@ class _CalibrationPageState extends State<CalibrationPage> {
     final ch = sp.channel.clamp(0, 7);
     return [
       Positioned(
-        left: x - 20,
-        top: y - 20,
-        child: RiceButton(
+        left: x - 18,
+        top: y - 26,
+        child: SpeakerIcon(
           label: short[ch].toLowerCase(),
           selected: isSelected,
-          size: const Size(40, 40),
           semanticLabel: '${names[ch]} speaker, ${_db(sp.gainDb)} dB',
           // As in Razer's map: picking a speaker also plays its test sound.
           onPressed: () {
@@ -1952,9 +2000,78 @@ class _CalibrationPageState extends State<CalibrationPage> {
           },
         ),
       ),
-      Positioned(left: x + 22, top: y - 22, child: Text(_db(sp.gainDb), style: TextStyle(fontSize: 10, color: p.muted))),
+      Positioned(left: x + 22, top: y - 28, child: Text(_db(sp.gainDb), style: TextStyle(fontSize: 10, color: p.muted))),
     ];
   }
+}
+
+/// A bookshelf speaker on the ring, drawn (no image file): the cabinet
+/// filled in the accent when selected, in the box colour otherwise, with
+/// its tweeter and woofer, and the channel's short name under it.
+class SpeakerIcon extends StatelessWidget {
+  const SpeakerIcon({super.key, required this.label, required this.selected, required this.onPressed, this.semanticLabel});
+
+  final String label;
+  final bool selected;
+  final VoidCallback onPressed;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: semanticLabel ?? label,
+      child: GestureDetector(
+        onTap: onPressed,
+        behavior: HitTestBehavior.opaque,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: SizedBox(
+            width: 36,
+            height: 66,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              CustomPaint(size: const Size(36, 48), painter: _SpeakerPainter(p, selected)),
+              const SizedBox(height: 3),
+              Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: selected ? p.accent : p.fg)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SpeakerPainter extends CustomPainter {
+  _SpeakerPainter(this.p, this.selected);
+
+  final RicePalette p;
+  final bool selected;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cabinet = Paint()..color = selected ? p.accent : p.box;
+    final edge = Paint()
+      ..color = p.accent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    final detail = Paint()..color = selected ? p.bg : p.accent;
+    final hole = Paint()..color = selected ? p.accent : p.box;
+    final body = RRect.fromRectAndRadius(Rect.fromLTWH(1, 1, size.width - 2, size.height - 2), const Radius.circular(3));
+    canvas.drawRRect(body, cabinet);
+    canvas.drawRRect(body, edge);
+    final cx = size.width / 2;
+    // Tweeter: a small ring. Woofer: a ring with its dust cap.
+    canvas.drawCircle(Offset(cx, 13), 5, detail);
+    canvas.drawCircle(Offset(cx, 13), 2.5, hole);
+    canvas.drawCircle(Offset(cx, 32), 11, detail);
+    canvas.drawCircle(Offset(cx, 32), 8, hole);
+    canvas.drawCircle(Offset(cx, 32), 3, detail);
+  }
+
+  @override
+  bool shouldRepaint(_SpeakerPainter old) => old.selected != selected || old.p != p;
 }
 
 /// Distance rings around the listener: solid outside, dashed inside.

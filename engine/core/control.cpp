@@ -136,7 +136,8 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
     addr.sin_port = htons((unsigned short)port);
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     if (bind(srv, (sockaddr *)&addr, sizeof(addr)) || listen(srv, 1)) {
-        fprintf(stderr, "openthx: control port %d unavailable\n", port);
+        fprintf(stderr, "openthx: control port %d is taken: another openTHX engine is running; stopping this one\n", port);
+        quit = true;
         return;
     }
     while (!quit) {

@@ -29,6 +29,7 @@
 #include <sched.h>
 #include <limits.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -138,6 +139,10 @@ int main(int argc, char **argv) {
         else if (a == "--razer") razer_dir = next();
         else if (a == "--out-rate") out_rate = atoi(next().c_str());
         else if (a == "--verbose") verbose = true;
+        else if (a == "--managed") {  // started by the app: stop when it goes away, so no engine lingers on the port
+            prctl(PR_SET_PDEATHSIG, SIGTERM);
+            if (getppid() == 1) return 0;  // the app is already gone
+        }
         else {
             fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
