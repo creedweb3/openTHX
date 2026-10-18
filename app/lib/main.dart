@@ -650,12 +650,15 @@ class TopBar extends StatelessWidget {
         else if (!connected)
           box('starting…')
         else ...[
-          // Master switch: Razer's SPATIAL ON / OFF.
+          // Master switch: Razer's SPATIAL ON / OFF. When the output is not
+          // openthx's (real THX, or some other device), it says so and a press
+          // brings the output back.
           RiceButton(
-            label: 'thx ${on ? 'on' : 'off'}',
+            label: switch (st.mode) { 'thx' => 'real thx', 'other' => 'not through openthx', 'bypass' => 'thx off', _ => 'thx on' },
             selected: on,
+            warn: st.mode == 'other',
             semanticLabel: 'Spatial audio',
-            onPressed: () => engine.setMode(on ? 'bypass' : 'openthx'),
+            onPressed: () => engine.setMode(on && st.mode != 'thx' && st.mode != 'other' ? 'bypass' : 'openthx'),
           ),
           if (st.output.isNotEmpty) ...[
             const SizedBox(width: 6),
@@ -1346,7 +1349,19 @@ class _AppsPageState extends State<AppsPage> {
         title: 'playing',
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           for (final (i, a) in playing.indexed) _row(context, a, last: i == playing.length - 1),
-          if (playing.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('nothing playing through openthx.')),
+          if (playing.isEmpty && (st.mode == 'thx' || st.mode == 'other')) ...[
+            // Apps play elsewhere, so openthx sees none of them.
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Note(
+                  st.mode == 'thx'
+                      ? 'windows output is speakers (thx spatial): apps play through razer thx, not openthx.'
+                      : '${Platform.isWindows ? 'windows' : 'default'} output is "${st.defaultOutput}": apps do not play through openthx.',
+                  color: Rice.of(context).warn),
+            ),
+            Align(alignment: Alignment.centerLeft, child: RiceButton(label: 'switch to openthx', onPressed: () => widget.engine.setMode('openthx'))),
+          ] else if (playing.isEmpty)
+            const Padding(padding: EdgeInsets.symmetric(vertical: 6), child: Note('nothing playing through openthx.')),
         ]),
       ),
       if (idle.isNotEmpty) ...[
