@@ -11,8 +11,13 @@ import 'rice.dart';
 import 'settings.dart';
 import 'setup_check.dart';
 
-Future<void> main() async {
+/// `openthx.exe --check-setup` (the installer's last step): open on the
+/// settings tab and run the setup check at once. Cleared after the first run.
+bool checkSetupAtStart = false;
+
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  checkSetupAtStart = args.contains('--check-setup');
   // Windows 11 draws acrylic behind the window (runner); the app then paints
   // its background translucent, so the desktop shows through blurred.
   runApp(OpenThxApp(translucent: Platform.isWindows && await _hasBackdrop()));
@@ -533,15 +538,15 @@ class _ShellState extends State<Shell> {
   late final editor = SettingsEditor(engine);
   final levels = LevelHistory();
   EngineStatus? _lastStatus;
-  Section section = Section.audio;
+  Section section = checkSetupAtStart ? Section.settings : Section.audio;
 
   @override
   void initState() {
     super.initState();
     engine.addListener(_onEngine);
     engine.start();
-    // The tray menu's "quit" (Windows runner).
-    if (Platform.isWindows) {
+    // The tray menu's "quit" (Windows runner) or the menu bar item's (macOS runner).
+    if (Platform.isWindows || Platform.isMacOS) {
       _windowChannel.setMethodCallHandler((call) async {
         if (call.method == 'quit') await quitOpenThx(engine);
       });
@@ -705,8 +710,8 @@ void _window(String method) => _windowChannel.invokeMethod<void>(method);
 /// Stop the engine and close the app: audio is no longer processed.
 Future<void> quitOpenThx(EngineClient engine) async {
   await engine.quitEngine();
-  if (Platform.isWindows) {
-    await _windowChannel.invokeMethod<void>('exit'); // also removes the tray icon
+  if (Platform.isWindows || Platform.isMacOS) {
+    await _windowChannel.invokeMethod<void>('exit'); // also removes the tray / menu bar icon
   } else {
     exit(0);
   }
@@ -932,8 +937,8 @@ class SettingsPage extends StatelessWidget {
     final system = RiceBox(
       title: 'system',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        _row(context, Platform.isLinux ? 'start with login' : 'start with windows', StartWithWindows(engine: engine)),
-        Note(Platform.isLinux
+        _row(context, Platform.isWindows ? 'start with windows' : 'start with login', StartWithWindows(engine: engine)),
+        Note(!Platform.isWindows
             ? 'on: the engine also starts at every login. either way it keeps running when this window closes; opening openthx again finds it. quit stops it.'
             : 'on: the engine also starts with windows. either way it keeps running when this window closes (tray). quit stops it.'),
         const SizedBox(height: 6),
@@ -1172,6 +1177,15 @@ class _SetupCheckPanelState extends State<SetupCheckPanel> {
   bool busy = false, fixed = false;
   String? message;
 
+  @override
+  void initState() {
+    super.initState();
+    if (checkSetupAtStart) {
+      checkSetupAtStart = false;
+      _check();
+    }
+  }
+
   Future<void> _check() async {
     setState(() {
       busy = true;
@@ -1215,7 +1229,7 @@ class _SetupCheckPanelState extends State<SetupCheckPanel> {
     final fixable = bad.any((i) => i.fix.isNotEmpty);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Wrap(spacing: 6, runSpacing: 6, children: [
-        RiceButton(label: 'check setup (${Platform.isWindows ? 'windows' : 'linux'})', onPressed: busy ? null : _check),
+        RiceButton(label: 'check setup (${Platform.isWindows ? 'windows' : Platform.isMacOS ? 'macos' : 'linux'})', onPressed: busy ? null : _check),
         if (fixable && !busy) RiceButton(label: 'fix missing', warn: true, onPressed: _fix),
       ]),
       if (list != null && !busy) ...[
@@ -1293,7 +1307,7 @@ class _StartWithWindowsState extends State<StartWithWindows> {
     return RiceButton(
       label: on == true ? 'on' : 'off',
       selected: on == true,
-      semanticLabel: Platform.isLinux ? 'Start openTHX at login' : 'Start openTHX with Windows',
+      semanticLabel: Platform.isWindows ? 'Start openTHX with Windows' : 'Start openTHX at login',
       onPressed: on == null
           ? null
           : () async {

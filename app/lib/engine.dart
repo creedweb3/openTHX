@@ -203,7 +203,10 @@ class EngineClient extends ChangeNotifier {
         connection = EngineConnection.failed;
         error ??= Platform.isWindows
             ? 'The engine did not start. Check that VB-Cable and your headphones are connected.'
-            : 'The engine did not start. Check that PipeWire is running, Wine is set up and your headphones are connected '
+            : Platform.isMacOS
+                ? 'The engine did not start. Check that Wine is installed and your headphones are connected '
+                    '(log: ~/Library/Logs/openthx-engine.log when it starts at login).'
+                : 'The engine did not start. Check that PipeWire is running, Wine is set up and your headphones are connected '
                 '(log: journalctl --user -u $systemdUnit when it starts at login).';
         notifyListeners();
         return;
@@ -284,6 +287,11 @@ class EngineClient extends ChangeNotifier {
       if (r.exitCode != 0) error = 'systemctl could not start $systemdUnit: ${r.stderr}'.trim();
       return;
     }
+    if (Platform.isMacOS && await startsWithWindows()) {
+      final r = await Process.run('launchctl', ['start', launchAgent]);
+      if (r.exitCode != 0) error = 'launchctl could not start $launchAgent: ${r.stderr}'.trim();
+      return;
+    }
     try {
       final saved = File('$root${Platform.pathSeparator}profiles${Platform.pathSeparator}output.txt');
       final out = saved.existsSync() ? saved.readAsStringSync().trim() : '';
@@ -311,6 +319,8 @@ class EngineClient extends ChangeNotifier {
   }
 
   /// The openTHX folder (holding `engine` and `profiles`), or null.
+  /// On macOS that is the bundle's Contents/Resources (or the repo root when
+  /// run from a build tree).
   static String? findRoot() => _findRoot();
 
   /// The openTHX folder (engine, profiles), or null when not found.
@@ -320,8 +330,11 @@ class EngineClient extends ChangeNotifier {
     final env = Platform.environment['OPENTHX_ROOT'];
     if (env != null) return env;
     var dir = File(Platform.resolvedExecutable).parent;
-    for (var i = 0; i < 8; i++) {
+    // A build tree's openthx.app is deeper (app/build/macos/Build/Products/<mode>/).
+    for (var i = 0; i < (Platform.isMacOS ? 10 : 8); i++) {
       if (_enginePath(dir.path) != null) return dir.path;
+      // openTHX.app/Contents/MacOS/openthx -> openTHX.app/Contents/Resources.
+      if (Platform.isMacOS && _enginePath('${dir.path}/Resources') != null) return '${dir.path}/Resources';
       dir = dir.parent;
     }
     // Linux install folder (docs/LINUX_PORT.md section 4).
@@ -331,11 +344,14 @@ class EngineClient extends ChangeNotifier {
   }
 
   /// The engine executable under [root], or null. On Linux a build tree has
-  /// it in `engine/linux` (engine/linux/build.sh).
+  /// it in `engine/linux` (engine/linux/build.sh); on macOS it is always in
+  /// `engine/macos` (engine/macos/build.sh, also inside the bundle).
   static String? _enginePath(String root) {
     final candidates = Platform.isWindows
         ? ['$root\\engine\\openthx-engine.exe']
-        : ['$root/engine/openthx-engine', '$root/engine/linux/openthx-engine'];
+        : Platform.isMacOS
+            ? ['$root/engine/macos/openthx-engine']
+            : ['$root/engine/openthx-engine', '$root/engine/linux/openthx-engine'];
     for (final exe in candidates) {
       if (File(exe).existsSync()) return exe;
     }
@@ -348,12 +364,36 @@ class EngineClient extends ChangeNotifier {
       _enginePath(root) ??
       '$root${Platform.pathSeparator}engine${Platform.pathSeparator}openthx-engine${Platform.isWindows ? '.exe' : ''}';
 
-  /// Wine settings for the THX host (docs/LINUX_PORT.md section 3.6), unless
-  /// set already.
-  static Map<String, String> _wineEnvironment() => {
-        'WINEPREFIX': Platform.environment['WINEPREFIX'] ?? '${Platform.environment['HOME']}/.local/share/openthx/wine',
-        'WINEDEBUG': Platform.environment['WINEDEBUG'] ?? '-all',
-      };
+  /// Wine settings for the THX host (docs/LINUX_PORT.md section 3.6,
+  /// docs/MACOS_PORT.md), unless set already. On macOS, PATH also gets the
+  /// Gcenx Wine build (/Applications/Wine*.app) and Homebrew, which an app
+  /// started from Finder does not have.
+  static Map<String, String> _wineEnvironment() {
+    final home = Platform.environment['HOME'];
+    final env = {
+      'WINEPREFIX': Platform.environment['WINEPREFIX'] ??
+          (Platform.isMacOS ? '$home/Library/Application Support/openthx/wine' : '$home/.local/share/openthx/wine'),
+      'WINEDEBUG': Platform.environment['WINEDEBUG'] ?? '-all',
+    };
+    if (Platform.isMacOS) env['PATH'] = _macPath();
+    return env;
+  }
+
+  /// PATH with every /Applications/Wine*.app's wine/bin and Homebrew's bin.
+  static String _macPath() {
+    final dirs = <String>[];
+    try {
+      for (final e in Directory('/Applications').listSync()) {
+        final name = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
+        if (name.startsWith('Wine') && name.endsWith('.app')) dirs.add('${e.path}/Contents/Resources/wine/bin');
+      }
+    } on FileSystemException {
+      // no /Applications: Wine must then be on PATH already
+    }
+    dirs.addAll(['/opt/homebrew/bin', '/usr/local/bin']);
+    final current = Platform.environment['PATH'] ?? '/usr/bin:/bin';
+    return [...dirs.where((d) => !current.split(':').contains(d)), current].join(':');
+  }
 
   void _send(Map<String, Object> msg) => _socket?.write('${jsonEncode(msg)}\n');
 
@@ -435,10 +475,15 @@ class EngineClient extends ChangeNotifier {
   /// (packaging/linux/openthx-engine.service).
   static const systemdUnit = 'openthx-engine.service';
 
+  /// macOS: the LaunchAgent that starts the engine at login.
+  static const launchAgent = 'com.openthx.engine';
+  static String get _launchAgentPlist => '${Platform.environment['HOME']}/Library/LaunchAgents/$launchAgent.plist';
+
   /// Whether the engine starts at logon (a per-user Run entry on Windows, an
-  /// enabled systemd user unit on Linux), so openTHX keeps processing without
-  /// its window, as Razer's service does.
+  /// enabled systemd user unit on Linux, a LaunchAgent on macOS), so openTHX
+  /// keeps processing without its window, as Razer's service does.
   Future<bool> startsWithWindows() async {
+    if (Platform.isMacOS) return File(_launchAgentPlist).existsSync();
     if (Platform.isLinux) {
       try {
         final r = await Process.run('systemctl', ['--user', 'is-enabled', systemdUnit]);
@@ -460,6 +505,8 @@ class EngineClient extends ChangeNotifier {
     if (root == null) return;
     if (Platform.isLinux) {
       await _setSystemdUnit(root, on);
+    } else if (Platform.isMacOS) {
+      await _setLaunchAgent(root, on);
     } else if (Platform.isWindows) {
       if (on) {
         final engine = '$root\\engine\\openthx-engine.exe';
@@ -500,6 +547,60 @@ WantedBy=default.target
 ''');
     await Process.run('systemctl', ['--user', 'daemon-reload']);
     await Process.run('systemctl', ['--user', 'enable', systemdUnit]);
+  }
+
+  /// Writes ~/Library/LaunchAgents/com.openthx.engine.plist for this install
+  /// and loads it (it then also starts at every login), or unloads and
+  /// removes it. Unloading stops the engine launchd started; the app starts
+  /// one itself on the next connection attempt.
+  Future<void> _setLaunchAgent(String root, bool on) async {
+    final plist = File(_launchAgentPlist);
+    if (!on) {
+      await Process.run('launchctl', ['unload', '-w', plist.path]);
+      if (plist.existsSync()) plist.deleteSync();
+      return;
+    }
+    final wine = _wineEnvironment();
+    String xml(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    plist.parent.createSync(recursive: true);
+    plist.writeAsStringSync('''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$launchAgent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>${xml(_engineExe(root))}</string>
+		<string>--profiles</string>
+		<string>${xml('$root/profiles')}</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>${xml(root)}</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>WINEPREFIX</key>
+		<string>${xml(wine['WINEPREFIX']!)}</string>
+		<key>WINEDEBUG</key>
+		<string>${xml(wine['WINEDEBUG']!)}</string>
+		<key>PATH</key>
+		<string>${xml(wine['PATH']!)}</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>${xml('${Platform.environment['HOME']}/Library/Logs/openthx-engine.log')}</string>
+</dict>
+</plist>
+''');
+    await Process.run('launchctl', ['unload', plist.path]); // an older copy, if loaded
+    await Process.run('launchctl', ['load', '-w', plist.path]);
   }
 
   /// Set VB-Cable to 7.1 (8 channels, 24-bit, 7.1 speakers) with
