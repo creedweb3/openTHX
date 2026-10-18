@@ -25,10 +25,6 @@ struct State {
     // is openTHX's input, "thx" when it is THX Spatial, "other" for anything else.
     std::string mode = "openthx";
     bool bypass = false;  // cable output without THX processing
-    // Linux: the "manage" command. 1: die with the app that started us, 0:
-    // outlive it, -1: nothing asked. Applied by the main thread, since the
-    // parent-death signal is per thread.
-    int manage_request = -1;
     bool thx_available = false;
     std::string default_output;
     std::string pending_output;  // set_output from the app; the platform main switches to it

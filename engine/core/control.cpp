@@ -104,12 +104,23 @@ std::string status_json(State &st) {
 //   {"cmd":"test_stop"}
 //   {"cmd":"remove_app","app":"x.exe"}  forget an app that is not playing
 //   {"cmd":"set_output","name":"Headphones (Px7 S3)"}  play to another device (saved for next time)
-//   {"cmd":"manage","on":true|false}  Linux: die with the app that started us (on), or outlive it (off)
 void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> &quit) {
 #ifdef _WIN32
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
 #endif
+    SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (bind(srv, (sockaddr *)&addr, sizeof(addr)) || listen(srv, 1)) {
+        fprintf(stderr, "openthx: control port %d is taken: another openTHX engine is running; stopping this one\n", port);
+        quit = true;
+        return;
+    }
+    // The token, written once the port is ours (the engine that is stopping
+    // above must not overwrite the running engine's, or the app loses it).
     std::string token;
     {
         std::random_device rd;
@@ -130,16 +141,6 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
         umask(old);
         chmod(path.c_str(), 0600);
 #endif
-    }
-    SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((unsigned short)port);
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    if (bind(srv, (sockaddr *)&addr, sizeof(addr)) || listen(srv, 1)) {
-        fprintf(stderr, "openthx: control port %d is taken: another openTHX engine is running; stopping this one\n", port);
-        quit = true;
-        return;
     }
     while (!quit) {
         fd_set rs;
@@ -242,8 +243,6 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                         st.pending_test = ch.empty() ? -1 : atoi(ch.c_str());
                     } else if (cmd == "test_stop") {
                         st.pending_test = -3;
-                    } else if (cmd == "manage") {
-                        st.manage_request = json_get(msg, "on") == "true" ? 1 : 0;
                     } else if (cmd == "quit") quit = true;
                 }
                 if (!reply.empty() && send(c, reply.data(), (int)reply.size(), kSendFlags) <= 0) break;

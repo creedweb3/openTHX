@@ -292,7 +292,7 @@ class EngineClient extends ChangeNotifier {
           [
             '--profiles',
             'profiles',
-            '--managed', // dies with this app, so no engine lingers on the control port
+            '--managed', // started by this app (Windows: no relaunching itself; the app does that)
             if (out.isNotEmpty) ...['--out', out],
           ],
           workingDirectory: root,
@@ -452,16 +452,14 @@ class EngineClient extends ChangeNotifier {
     return r.exitCode == 0;
   }
 
-  /// Applies now, without a break in the audio: the engine that is running
-  /// goes on, and on Linux it is told to outlive this window (on) or to end
-  /// with it (off). On Windows the engine outlives the window either way;
-  /// "quit" is what stops it.
+  /// Applies now and does not touch the running engine: on both platforms
+  /// the engine outlives this window, and the app reconnects to it; the
+  /// setting only adds the engine to the login. "quit" is what stops it.
   Future<void> setStartWithWindows(bool on) async {
     final root = _findRoot();
     if (root == null) return;
     if (Platform.isLinux) {
       await _setSystemdUnit(root, on);
-      _send({'cmd': 'manage', 'on': !on});
     } else if (Platform.isWindows) {
       if (on) {
         final engine = '$root\\engine\\openthx-engine.exe';

@@ -934,8 +934,8 @@ class SettingsPage extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _row(context, Platform.isLinux ? 'start with login' : 'start with windows', StartWithWindows(engine: engine)),
         Note(Platform.isLinux
-            ? 'on: the engine keeps running when this window closes, and starts at every login. off: it ends with this window. applies now, no break in the audio.'
-            : 'on: the engine starts with windows and keeps running when this window closes. applies now, no break in the audio. quit stops it.'),
+            ? 'on: the engine also starts at every login. either way it keeps running when this window closes; opening openthx again finds it. quit stops it.'
+            : 'on: the engine also starts with windows. either way it keeps running when this window closes (tray). quit stops it.'),
         const SizedBox(height: 6),
         _row(context, 'import razer thx settings', RiceButton(label: 'import', onPressed: engine.importRazer)),
         _row(context, 'quit openthx (stops audio processing)', RiceButton(label: 'quit', onPressed: () => quitOpenThx(engine)),
