@@ -33,3 +33,13 @@ Copy-Item -Recurse (Join-Path $root 'profiles') (Join-Path $out 'profiles')
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $out -DestinationPath $zip
 Write-Host "Done: $zip (personal use only: it holds the THX DLL)"
+
+# The one-file installer, from the same staged tree (packaging\windows\openthx.iss).
+$iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($iscc) {
+    & $iscc /Q (Join-Path $PSScriptRoot 'openthx.iss')
+    if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+    Write-Host "Done: $(Join-Path $dist 'openTHX-setup.exe')"
+} else {
+    Write-Host "No installer: Inno Setup not found. Install it with: winget install JRSoftware.InnoSetup"
+}
