@@ -16,6 +16,8 @@ IFS=: read -ra dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/u
 
 # The binary from /proc when the stream did not say.
 if [ -z "$bin" ] && [ -n "$pid" ] && [ -r "/proc/$pid/exe" ]; then bin=$(basename "$(readlink "/proc/$pid/exe")"); fi
+# Nothing running (an idle entry): the listed name is the binary's.
+[ -z "$bin" ] && bin=$exe
 stem=${exe%.*}
 
 # No icon name: take it from the .desktop file whose Exec runs this binary.

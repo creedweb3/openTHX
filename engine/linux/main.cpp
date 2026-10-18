@@ -280,9 +280,22 @@ int main(int argc, char **argv) {
             eng.on_output_mode();
             eng.handle_import();
             auto apps_now = audio.apps();
-            static std::set<std::string> icons_done;  // apps whose icon was looked for this run
+            static std::set<std::string> icons_done, icons_tried;  // apps whose icon was looked for this run: with a stream, by name
             for (auto &a : apps_now)
                 if (!a.exe.empty() && icons_done.insert(a.exe).second) save_app_icon(a, profiles_dir);
+            {   // idle entries of the list: by name only
+                std::vector<std::string> by_name;
+                {
+                    std::lock_guard<std::mutex> g(st.lock);
+                    for (auto &a : st.known_apps)
+                        if (icons_tried.insert(a).second && !icons_done.count(a)) by_name.push_back(a);
+                }
+                for (auto &a : by_name) {
+                    AppSession s;
+                    s.exe = a;
+                    save_app_icon(s, profiles_dir);
+                }
+            }
             eng.follow_apps(apps_now);
         }
         eng.drain();

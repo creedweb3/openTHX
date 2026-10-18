@@ -39,6 +39,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -652,22 +653,51 @@ int relaunch_later(bool managed, int code) {
     return code;
 }
 
-// The program's own icon as profiles\icons\<exe>.png, for the app list.
-// Written once; the app shows the letter until it exists.
-void save_app_icon(DWORD pid, const std::string &exe, const std::string &profiles_dir) {
-    std::string dir = join(profiles_dir, "icons");
-    CreateDirectoryA(dir.c_str(), nullptr);
-    std::string file = join(dir, exe + ".png");
-    if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+// The program file of a running process, else empty.
+std::wstring process_image(DWORD pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!h) return;
+    if (!h) return L"";
     wchar_t image[MAX_PATH];
     DWORD n = MAX_PATH;
     bool ok = QueryFullProcessImageNameW(h, 0, image, &n);
     CloseHandle(h);
-    if (!ok) return;
+    return ok ? std::wstring(image, n) : L"";
+}
+
+// The program file of an app known only by name (an idle entry of the
+// list): a process of that name when one runs, else Windows' App Paths.
+std::wstring find_program(const std::string &exe) {
+    std::wstring name = widen(exe), found;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W e{};
+        e.dwSize = sizeof(e);
+        for (BOOL more = Process32FirstW(snap, &e); more && found.empty(); more = Process32NextW(snap, &e))
+            if (_wcsicmp(e.szExeFile, name.c_str()) == 0) found = process_image(e.th32ProcessID);
+        CloseHandle(snap);
+    }
+    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        if (!found.empty()) break;
+        std::wstring key = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + name;
+        wchar_t path[MAX_PATH];
+        DWORD size = sizeof(path);
+        if (RegGetValueW(root, key.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, path, &size) == ERROR_SUCCESS && size > 2) {
+            wchar_t full[MAX_PATH];
+            found = ExpandEnvironmentStringsW(path, full, MAX_PATH) ? full : path;
+        }
+    }
+    return found;
+}
+
+// The program's own icon as profiles\icons\<exe>.png, for the app list.
+// Written once; the app shows the letter until it exists.
+void save_app_icon(const std::wstring &image, const std::string &exe, const std::string &profiles_dir) {
+    std::string dir = join(profiles_dir, "icons");
+    CreateDirectoryA(dir.c_str(), nullptr);
+    std::string file = join(dir, exe + ".png");
+    if (image.empty() || GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES) return;
     SHFILEINFOW info{};
-    if (!SHGetFileInfoW(image, 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) || !info.hIcon) {
+    if (!SHGetFileInfoW(image.c_str(), 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) || !info.hIcon) {
         fprintf(stderr, "openthx: no icon for %s\n", exe.c_str());
         return;
     }
@@ -877,7 +907,7 @@ int main(int argc, char **argv) {
     // so a pick in Razer's app wakes the loop at once instead of at the next poll.
     HANDLE razer_change = audio.thx_id.empty() ? nullptr : OpenEventW(SYNCHRONIZE, FALSE, L"Global\\RazerTHXHPModeAPOEvent");
     ULONGLONG last_default_check = 0, last_app_check = 0, last_helper_check = 0;
-    std::set<std::string> icons_done;  // apps whose icon was looked for this run
+    std::set<std::string> icons_done, icons_tried;  // apps whose icon was looked for this run: with a process, by name
     while (!quit) {
         std::string picked;
         {
@@ -911,13 +941,23 @@ int main(int argc, char **argv) {
             eng.on_output_mode();
             eng.handle_import();
             auto apps_now = list_sessions(sessions);
-            for (auto &a : apps_now)  // the icon is read off the audio thread, once per app
-                if (a.pid && a.pid != GetCurrentProcessId() && !a.exe.empty() && icons_done.insert(a.exe).second)
-                    std::thread([pid = a.pid, exe = a.exe, dir = profiles_dir]() {
+            {   // Icons are read off the audio thread, once per app: a playing
+                // app from its process, an idle one by its name.
+                std::vector<std::pair<std::string, DWORD>> want;
+                for (auto &a : apps_now)
+                    if (a.pid && a.pid != GetCurrentProcessId() && !a.exe.empty() && icons_done.insert(a.exe).second) want.push_back({a.exe, a.pid});
+                {
+                    std::lock_guard<std::mutex> g(st.lock);
+                    for (auto &a : st.known_apps)
+                        if (icons_tried.insert(a).second && !icons_done.count(a)) want.push_back({a, 0});
+                }
+                if (!want.empty())
+                    std::thread([want, dir = profiles_dir]() {
                         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-                        save_app_icon(pid, exe, dir);
+                        for (auto &[exe, pid] : want) save_app_icon(pid ? process_image(pid) : find_program(exe), exe, dir);
                         CoUninitialize();
                     }).detach();
+            }
             eng.follow_apps(apps_now);
         }
         if (GetTickCount64() - last_default_check > 100) {
