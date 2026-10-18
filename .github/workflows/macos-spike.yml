@@ -27,6 +27,14 @@ jobs:
           for f in core/engine.cpp core/control.cpp core/settings.cpp core/razer.cpp core/util.cpp linux/thx_remote.cpp; do
             echo "== $f"; clang++ -std=c++17 -O2 -Wall -I. -c "$f" -o /tmp/$(basename $f).o
           done
+      - name: A virtual output device with a clock (BlackHole), as the default
+        run: |
+          brew install --cask blackhole-2ch 2>&1 | tail -2
+          brew install switchaudio-osx 2>&1 | tail -1
+          sudo killall coreaudiod || true; sleep 3
+          SwitchAudioSource -a -t output
+          SwitchAudioSource -s "BlackHole 2ch" -t output
+          SwitchAudioSource -c -t output
       - name: Process tap spike (CATap by pid)
         run: |
           python3 - <<'EOF'
@@ -40,12 +48,14 @@ jobs:
       - name: Rosetta
         if: runner.arch == 'ARM64'
         run: softwareupdate --install-rosetta --agree-to-license || true
-      - name: Wine
+      - name: Wine (Gcenx macOS build; Homebrew's cask is disabled by Gatekeeper)
         run: |
-          brew install --cask wine-stable 2>&1 | tail -3
-          ls /Applications/ | grep -i wine || true
-          bin=$(ls -d /Applications/Wine*.app/Contents/Resources/wine/bin 2>/dev/null | head -1)
-          echo "wine bin: $bin"; ls "$bin" | head; echo "$bin" >> $GITHUB_PATH
+          url=$(curl -s https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases/latest | grep -o 'https://[^"]*wine-devel-[^"]*-osx64.tar.xz' | head -1)
+          echo "$url"; curl -sL -o /tmp/wine.tar.xz "$url"
+          mkdir -p /tmp/wine && tar xf /tmp/wine.tar.xz -C /tmp/wine
+          bin=$(find /tmp/wine -type d -path "*/Resources/wine/bin" | head -1)
+          echo "wine bin: $bin"; ls "$bin" | head -20; echo "$bin" >> $GITHUB_PATH
+          xattr -dr com.apple.quarantine /tmp/wine 2>/dev/null || true
       - name: Reference kit
         env:
           GH_TOKEN: ${{ github.token }}
