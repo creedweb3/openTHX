@@ -68,6 +68,14 @@ jobs:
         run: |
           chmod +x tools/macos/spike_wine.sh
           tools/macos/spike_wine.sh /tmp/kit-mac thx/RZTHXHPAPO.dll 2>&1 | tee /tmp/spike_wine.log
+      - name: L1 paced (10 ms per block) spatial, vs the Windows render
+        run: |
+          cd /tmp/kit-mac
+          export WINEPREFIX=$HOME/.openthx-wine WINEDEBUG=-all OPENTHX_THXHOST=/tmp/kit-mac/openthx-thxhost.exe
+          echo "windows: $(shasum -a 256 l4/out/quiet_music.spatial.f32 | cut -c1-16)"
+          ./test_offline_remote l4/in/quiet_music.f32 2 /tmp/l1_fast.f32 spatial.pb device.pb comm.pb 2>/dev/null; echo "L1 fast:  $(shasum -a 256 /tmp/l1_fast.f32 | cut -c1-16)"
+          OPENTHX_REALTIME=1 ./test_offline_remote l4/in/quiet_music.f32 2 /tmp/l1_paced.f32 spatial.pb device.pb comm.pb 2>/dev/null; echo "L1 paced: $(shasum -a 256 /tmp/l1_paced.f32 | cut -c1-16)"
+          OPENTHX_REALTIME=1 ./test_offline_remote l4/in/quiet_music.f32 2 /tmp/l1_paced_s.f32 device.pb device.pb comm.pb 2>/dev/null; echo "L1 paced stereo: $(shasum -a 256 /tmp/l1_paced_s.f32 | cut -c1-16) vs windows $(shasum -a 256 l4/out/quiet_music.stereo.f32 | cut -c1-16)"
       - name: C2 live, one mix, music vs the Windows render
         run: |
           chmod +x tools/macos/c2.sh
