@@ -116,7 +116,14 @@ int main(int argc, char **argv) {
     State &st = eng.st;
     eng.verbose = verbose;
     eng.channels = kChannels;
-    eng.lockstep = true;
+    // Not lockstep: each app's tap runs on its own aggregate device and IO
+    // thread, so the apps' blocks do not arrive in the same cycle (as they
+    // do in PipeWire's graph). Mixing whatever is there would put two apps'
+    // blocks in separate mix blocks: more audio than the device plays,
+    // trimmed as a backlog (heard as glitches). Mix waits for every live
+    // app, as on Windows, with room for the bursts of a device at 16 or
+    // 24 kHz (2 to 4 blocks a cycle, resampled to 48 kHz).
+    eng.wait_blocks = 6;
     if (!eng.init(profile, profile_given)) return 1;
     if (!audio.start(out_name, sink_name, capture, out_rate)) return 1;
     ThxMfxResampler resample[2];

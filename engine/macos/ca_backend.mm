@@ -391,7 +391,10 @@ void CaAudio::on_input(Tap *t, TapInput *ti, const AudioBufferList *in, const Au
         // takes 48 kHz. Resampled first, or it plays too fast (48 / rate).
         int r = ti->rate.load(std::memory_order_relaxed);
         if (r != ti->applied) {
-            for (auto &x : ti->rs) x.init(std::max(r, 44100));  // cutoff just below the input's Nyquist
+            for (auto &x : ti->rs) {
+                x.init(std::max(r, 44100));  // cutoff just below the input's Nyquist
+                x.normalize();               // unity gain: no clipping of music near full scale
+            }
             ti->applied = r;
         }
         if (r != kRate && r > 0) {

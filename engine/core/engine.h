@@ -121,6 +121,11 @@ public:
     // blocks (Linux): mix never waits for an app that is short, which can
     // only be one that stopped.
     bool lockstep = false;
+    // Without lockstep, how far (in blocks) the fullest app may get ahead
+    // while mix waits for an app whose block is still on its way. Captures
+    // that arrive in bursts of several blocks (macOS at 16 or 24 kHz) need
+    // more than the 3 that Windows needs.
+    size_t wait_blocks = 3;
     std::string mode;               // State::mode as of the last apply_control
     std::vector<std::unique_ptr<AppPipe>> pipes;
 

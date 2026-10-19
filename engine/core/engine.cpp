@@ -608,7 +608,7 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
             most = std::max(most, p->fifo.size());
             if (!lockstep && p->fifo.size() < need && now_ms() - p->last_data < 60) waiting = true;
         }
-        if (most < need || (waiting && most < need * 3)) break;
+        if (most < need || (waiting && most < need * wait_blocks)) break;
         produced = true;
         std::fill(mix_.begin(), mix_.end(), 0.0f);
         float block_peak = 0;

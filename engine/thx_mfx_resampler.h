@@ -54,6 +54,19 @@ public:
         avail_ = (uint32_t)(int64_t)(w - read_pos_);
     }
 
+    // Unity gain at DC for every phase. THX's own table (above) is kept as
+    // it is, for a bit-exact output; this is for other uses, such as the
+    // macOS capture's resampling up to 48 kHz, where the table's cutoff
+    // gives each phase a gain of about +0.9 dB (music near full scale clips).
+    void normalize() {
+        for (int p = 0; p < kPhases; ++p) {
+            float sum = 0.0f;
+            for (int t = 0; t < kTaps; ++t) sum += table_[p + t * kPhases];
+            if (sum > 0.0f)
+                for (int t = 0; t < kTaps; ++t) table_[p + t * kPhases] /= sum;
+        }
+    }
+
     uint32_t available() const { return avail_; }  // input samples ready to read
 
     void pull(float *out, int n, int in_rate, int out_rate) {
