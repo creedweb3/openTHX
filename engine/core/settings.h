@@ -58,6 +58,10 @@ struct State {
     std::vector<std::string> known_apps;  // Razer's app list plus apps seen on the cable
     std::map<std::string, std::string> app_titles;  // program descriptions of apps seen
     std::vector<std::string> active_apps;           // apps with a capture now
+    // The capture watchdog (Engine::follow_apps), per app: "reconnecting" while
+    // a silent capture is being replaced, "silent" when the system says the
+    // app plays but the new capture brings no sound either. Absent: fine.
+    std::map<std::string, std::string> capture_state;
     std::string auto_app;                 // app whose mode was last applied
     bool auto_dirty = true;               // re-apply after a mode changes
     unsigned settings_version = 0;        // bumped when the settings in use are replaced

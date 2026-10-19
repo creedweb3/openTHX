@@ -129,7 +129,9 @@ std::string status_json(State &st) {
         char peak[32];
         auto k = st.app_peaks.find(a);
         snprintf(peak, sizeof(peak), "%.4f", k == st.app_peaks.end() ? 0.0f : k->second);
-        apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"title\":\"" +
+        auto cs = st.capture_state.find(a);
+        std::string capture = cs == st.capture_state.end() ? "ok" : cs->second;
+        apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"capture\":\"" + capture + "\",\"title\":\"" +
                 json_escape(row.title) + "\",\"active\":" + (row.active ? "true" : "false") + ",\"peak\":" + peak + ",\"mode\":\"" +
                 effective_mode(st, a) + "\",\"game\":\"" + json_escape(g == st.games.end() ? "" : g->second.name) +
                 "\",\"modes\":[" + modes + "]}";

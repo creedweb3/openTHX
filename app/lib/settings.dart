@@ -172,10 +172,12 @@ class ThxSettings {
   }
 
   /// Distance of every speaker (the THX app's single distance slider).
+  /// 0 is sent as 0.0001, as Razer does: a range of exactly 0 silences THX
+  /// for good (engine/test_live_edit.cpp, RANGE=0).
   void setDistance(double range) {
     for (final g in _globals) {
       for (final c in g.msg(F.channelSettings)?.msgs(F.channel) ?? const <Pb>[]) {
-        c.ensure(F.spherical).setFloat(F.range, range);
+        c.ensure(F.spherical).setFloat(F.range, range <= 0 ? 0.0001 : range.clamp(0, 1));
       }
     }
   }

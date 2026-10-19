@@ -157,6 +157,27 @@ struct Msg {
 
 }  // namespace pb
 
+// A speaker distance (range) of exactly 0 silences a THX instance for good:
+// within half a second its output is 0 and stays 0, even after the distance
+// changes back (engine/test_live_edit.cpp, RANGE=0). Razer's app never sends
+// 0 (its slider's 0 is 0.0001). Settings with a range <= 0 (or a missing
+// range, which protobuf writes for 0) get 0.0001; others are returned
+// unchanged, byte for byte.
+inline Blob fix_zero_ranges(const Blob &b) {
+    if (b.empty()) return b;
+    pb::Msg m = pb::Msg::parse(std::string(b.begin(), b.end()));
+    bool changed = false;
+    for (pb::Msg *cs : m.all(8))
+        for (pb::Msg *chans : cs->all(3))
+            for (pb::Msg *ch : chans->all(1))
+                for (pb::Msg *sp : ch->all(2))
+                    if (!(sp->get_float(3) > 0.0f)) {
+                        sp->set_float(3, 0.0001f);
+                        changed = true;
+                    }
+    return changed ? m.blob() : b;
+}
+
 // Settings fields (research/hp_22AD.proto).
 enum { kVirtualizer = 1, kChannels = 2, kEnvironment = 3, kPre = 4, kPost = 5, kPreset = 7 };
 

@@ -11,6 +11,7 @@
 // elsewhere: a click or chirp stands out far above 1. Set OPENTHX_NO_FADE=1
 // to see the old hard cuts.
 #include "core/engine.h"
+#include "core/razer_presets.h"
 #include "core/util.h"
 #include "thx_apo.h"
 
@@ -61,6 +62,7 @@ int main(int argc, char **argv) {
     Blob raw = read_file(argv[1]);
     std::vector<float> music(raw.size() / 4);
     memcpy(music.data(), raw.data(), music.size() * 4);
+    if (const char *g = getenv("MUSIC_GAIN")) for (float &v : music) v *= (float)atof(g);  // e.g. 30: quiet test music at a normal level
     const size_t blocks = music.size() / 2 / kBlock;
 
     FakeAudio audio;
@@ -89,6 +91,87 @@ int main(int argc, char **argv) {
     Blob stereo = read_file(join(argv[2], "device.pb")), spatial = read_file(join(argv[2], "spatial.pb"));
 
     std::vector<float> out;
+    // WATCHDOG=1: the capture brings music, then only zeros for 9 s while the
+    // app still counts as playing (a broken tap), then music again. Prints
+    // each change of the app's capture state and of its pipe.
+    if (getenv("WATCHDOG")) {
+        std::string last = "ok";
+        AppPipe *pipe = eng.pipes[0].get();
+        for (size_t b = 0; b < 1600; b++) {
+            bool sound = b < 300 || b >= 1200;
+            size_t m = (b % blocks) * kBlock * 2;
+            for (auto &p : eng.pipes) {
+                if (sound) p->fifo.insert(p->fifo.end(), music.begin() + m, music.begin() + m + kBlock * 2);
+                else p->fifo.insert(p->fifo.end(), (size_t)kBlock * 2, 0.0f);
+                p->last_data = now_ms();
+            }
+            eng.drain();
+            eng.apply_control();
+            if (b % 5 == 0) eng.follow_apps({app});
+            eng.mix([&](const std::vector<float> &) {});
+            std::string state;
+            {
+                std::lock_guard<std::mutex> g(eng.st.lock);
+                auto it = eng.st.capture_state.find("music.exe");
+                state = it == eng.st.capture_state.end() ? "ok" : it->second;
+            }
+            AppPipe *now = eng.pipes.empty() ? nullptr : eng.pipes[0].get();
+            if (state != last || now != pipe)
+                printf("%5.2f s  %s  capture %s%s\n", b / 100.0, sound ? "music" : "zeros", state.c_str(), now != pipe ? "  (new capture)" : "");
+            last = state;
+            pipe = now;
+            Sleep(10);
+        }
+        return 0;
+    }
+    // DRAG=1: instead, the calibration distance slider dragged 53 -> 18 from
+    // block 200 (an edit every 120 ms, as the app sends), then the level of
+    // every following half second.
+    if (getenv("DRAG")) {
+        auto with_range = [](const Blob &b, float r) {
+            pb::Msg m = pb::Msg::parse(std::string(b.begin(), b.end()));
+            for (pb::Msg *ch : m.sub(8).sub(3).all(1)) ch->sub(2).set_float(3, r);
+            return m.blob();
+        };
+        Blob dev = read_file(join(argv[2], "device.pb")), comm = read_file(join(argv[2], "comm.pb"));
+        int r = 53, to = getenv("DRAG_TO") ? atoi(getenv("DRAG_TO")) : 18;  // DRAG_TO=0: the slider to its end
+        for (size_t b = 0; b < blocks; b++) {
+            if (b >= 200 && (b - 200) % 12 == 0 && r >= to) {
+                std::lock_guard<std::mutex> g(eng.st.lock);
+                eng.st.next_stream = with_range(spatial, r / 100.0f);
+                eng.st.next_device = with_range(dev, r / 100.0f);
+                eng.st.next_comm = comm;
+                eng.st.next_name = "THX Spatial Audio";
+                eng.st.app_name = "music.exe";
+                eng.st.pending_blobs = true;
+                r = r - 3 < to && r > to ? to : r - 3;
+            }
+            auto &fifo = eng.pipes[0]->fifo;
+            fifo.insert(fifo.end(), music.begin() + b * kBlock * 2, music.begin() + (b + 1) * kBlock * 2);
+            eng.pipes[0]->last_data = now_ms();
+            eng.drain();
+            eng.apply_control();
+            eng.follow_apps({app});
+            size_t before = out.size();
+            eng.mix([&](const std::vector<float> &m) { out.insert(out.end(), m.begin(), m.end()); });
+            Sleep(10);
+            if (b % 50 == 49) {
+                double sum = 0;
+                size_t from = out.size() >= 50 * kBlock * 2 ? out.size() - 50 * kBlock * 2 : 0;
+                for (size_t i = from; i < out.size(); i++) sum += out[i] * out[i];
+                size_t bad = 0; float pk = 0; for (size_t i = from; i < out.size(); i++) { if (!std::isfinite(out[i])) bad++; else pk = std::max(pk, fabsf(out[i])); }
+                printf("%5.1f s  rms %6.1f dB  peak %6.2f  non-finite %zu  in %6.1f dB%s\n", (b + 1) / 100.0, 10 * log10(sum / (out.size() - from + 1) + 1e-12), pk, bad,
+                       [&] {
+                           double s2 = 0;
+                           for (size_t i = (b - 49) * kBlock * 2; i < (b + 1) * kBlock * 2; i++) s2 += music[i] * music[i];
+                           return 10 * log10(s2 / (100 * kBlock) + 1e-12);
+                       }(),
+                       b >= 200 && r >= to ? "  (dragging)" : "");
+            }
+            (void)before;
+        }
+        return 0;
+    }
     for (size_t b = 0; b < blocks; b++) {
         for (auto &s : switches) {
             if (s.block != b) continue;

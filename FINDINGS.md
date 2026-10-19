@@ -374,9 +374,13 @@ there too; after a WSL build, run `flutter pub get` on Windows again
   now measured in the output callback and read from the sink's Props. A
   NaN in it broke the status JSON and froze the app; the JSON now never
   carries nan/inf, and non-finite samples are zeroed before the device.
-- A live calibration edit does not silence THX: offline, a distance edit
-  mid-stream keeps -3 to -5 dB rms on both the Windows DLL and the Wine
-  host (engine/test_live_edit.cpp). The user's silence was the frozen app.
+- A live calibration edit does not silence THX, except at distance 0: a
+  speaker range of exactly 0 makes the instance output 0 within half a
+  second, for good (even after the range changes back). Razer's app never
+  sends 0 (its slider's 0 is 0.0001); openTHX's "all speakers" slider did.
+  The app now sends 0.0001 and the engine turns any range <= 0 into 0.0001
+  before THX (fix_zero_ranges). engine/test_live_edit.cpp RANGE=0 shows it.
+  (An earlier test edited to 0.26 only, and blamed the frozen app.)
 - Hardening after a code review: app, profile and mode names are checked
   (safe_name: no separators, ':', '=', control characters) at the control
   port, in apps.txt and before any path is built; the Linux backend takes

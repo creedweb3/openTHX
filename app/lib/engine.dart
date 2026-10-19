@@ -61,6 +61,7 @@ class EngineStatus {
               title: a['title'] as String? ?? '',
               active: a['active'] as bool? ?? false,
               peak: (a['peak'] as num?)?.toDouble() ?? 0,
+              capture: a['capture'] as String? ?? 'ok',
             ),
         ],
         settingsVersion: j['settings_version'] as int? ?? 0,
@@ -118,7 +119,18 @@ class EngineStatus {
 /// table "IMM" (THX Environmental Mode) / "COM" (THX Competitive Mode).
 class AppMode {
   const AppMode(
-      {required this.name, required this.mode, this.game = '', this.modes = const [], this.title = '', this.active = false, this.peak = 0});
+      {required this.name,
+      required this.mode,
+      this.game = '',
+      this.modes = const [],
+      this.title = '',
+      this.active = false,
+      this.peak = 0,
+      this.capture = 'ok'});
+
+  /// The engine's capture watchdog: "ok", "reconnecting" (a silent capture
+  /// is being replaced) or "silent" (the system says it plays, no sound comes in).
+  final String capture;
 
   final String name;
   final String mode;

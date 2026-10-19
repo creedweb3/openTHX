@@ -35,7 +35,25 @@ int main(int argc, char **argv) {
         printf("%-28s rms %.1f dB\n", tag, 10 * log10(acc / n + 1e-12));
     };
     run(100, "before edit");
-    Blob es = getenv("EDIT_STREAM") ? rd(getenv("EDIT_STREAM")) : with_range(s, 0.26f);
+    if (const char *z = getenv("RANGE")) {  // one edit to this distance (0..1), e.g. 0: the slider at its end
+        float r = (float)atof(z);
+        thx.set_settings(with_range(s, r), with_range(d, r), c);
+        for (int i = 0; i < 8; i++) run(50, "after edit, next 0.5 s");
+        thx.set_settings(with_range(s, 0.53f), with_range(d, 0.53f), c);
+        run(100, "after edit back to 53");
+        thx.stop();
+        return 0;
+    }
+    if (getenv("DRAG")) {  // the slider dragged from 53 to 18: an edit every 120 ms, as the app sends
+        for (int r = 53; r >= 18; r -= 3) {
+            thx.set_settings(with_range(s, r / 100.0f), with_range(d, r / 100.0f), c);
+            run(12, "  during drag");
+        }
+        for (int i = 0; i < 10; i++) run(50, "after drag, next 0.5 s");
+        thx.stop();
+        return 0;
+    }
+    Blob es =getenv("EDIT_STREAM") ? rd(getenv("EDIT_STREAM")) : with_range(s, 0.26f);
     Blob ed = getenv("EDIT_DEVICE") ? rd(getenv("EDIT_DEVICE")) : with_range(d, 0.26f);
     thx.set_settings(es, ed, c);
     run(50, "0-0.5 s after edit");

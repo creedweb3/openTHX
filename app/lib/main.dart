@@ -1386,9 +1386,15 @@ class _AppsPageState extends State<AppsPage> {
       const SizedBox(width: 12),
       SizedBox(
         width: 190,
-        child: Text(_appName(a),
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: a.active ? p.accent : p.fg, fontWeight: a.active ? FontWeight.w700 : FontWeight.w400)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text(_appName(a),
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: a.active ? p.accent : p.fg, fontWeight: a.active ? FontWeight.w700 : FontWeight.w400)),
+          // The engine's capture watchdog: what is going on, rather than a guess.
+          if (a.active && a.capture != 'ok')
+            Text(a.capture == 'reconnecting' ? 'reconnecting audio…' : 'no sound coming in',
+                overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: p.warn)),
+        ]),
       ),
       SizedBox(width: 70, child: a.active ? MiniLevel(value: a.peak) : null),
       Expanded(

@@ -59,6 +59,10 @@ struct AppPipe {
     bool closing = false;      // fading out before the pipe is closed
     uint64_t closing_since = 0;
 
+    // Capture watchdog: when this capture last brought a non-zero sample, and
+    // when it was opened.
+    uint64_t last_sound = 0, opened_at = 0;
+
     AppPipe() = default;
     AppPipe(const AppPipe &) = delete;
     virtual ~AppPipe() {
@@ -143,6 +147,9 @@ private:
     bool spatial_off_ = false;  // Stereo mode: Razer's SPATIAL OFF for every app
     std::map<uint32_t, uint64_t> failed_pids_;  // do not retry a failing app every 50 ms
     std::set<uint32_t> surround_pids_;          // apps that sent surround: THX gets every channel
+    // Capture watchdog: apps whose silent capture was replaced in this silence
+    // (one try per silence; cleared once sound comes back).
+    std::map<uint32_t, uint64_t> rebuilt_at_;
     uint64_t last_razer_check_ = 0;
     // Speaker test: a pipe without capture, fed in real time with test sounds
     // and processed like an app in THX Spatial Audio mode (Razer plays its

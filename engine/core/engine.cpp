@@ -174,12 +174,12 @@ void Engine::queue_settings(AppPipe &p, const Blob &s, const Blob &d, const Blob
     // Not playing through THX yet (or tests, which compare the audio without
     // fades): nothing to smooth.
     if (!fade_on_switch_ || p.thx_channels == 0) {
-        p.thx->set_settings(s, d, c);
+        p.thx->set_settings(fix_zero_ranges(s), fix_zero_ranges(d), c);
         p.has_next = false;
         return;
     }
-    p.next_s = s;
-    p.next_d = d;
+    p.next_s = fix_zero_ranges(s);  // a distance of 0 would silence THX for good
+    p.next_d = fix_zero_ranges(d);
     p.next_c = c;
     p.has_next = true;  // a newer change replaces one still waiting: one fade for both
     p.next_at = now_ms() + delay_ms;
@@ -231,8 +231,8 @@ bool Engine::start_pipe(const AppSession &a) {
     p->thx = audio_.make_thx();
     p->thx->verbose = verbose;
     if (!p->thx->load()) return false;
-    p->thx->set_settings(s, d, c);
-    p->last_data = now_ms();
+    p->thx->set_settings(fix_zero_ranges(s), fix_zero_ranges(d), c);
+    p->last_data = p->opened_at = now_ms();
     p->wet = spatial_off_ ? 0.0f : 1.0f;
     fprintf(stderr, "openthx: %s (pid %lu) playing (THX loaded in %llu ms)\n", a.exe.c_str(), (unsigned long)a.pid,
             (unsigned long long)(now_ms() - t0));
@@ -249,7 +249,7 @@ bool Engine::start_test_pipe() {
     p->settings_key = "test";
     p->thx = audio_.make_thx();
     if (!p->thx->load()) return false;
-    p->thx->set_settings(s, device_, comm_);
+    p->thx->set_settings(fix_zero_ranges(s), fix_zero_ranges(device_), comm_);
     if (!p->thx->start(channels, kBlock)) return false;
     p->last_data = now_ms();
     test_pipe_ = p.get();
@@ -317,8 +317,41 @@ void Engine::follow_apps(const std::vector<AppSession> &list) {
         add_known_app(st, a.exe);
         if (!a.title.empty()) st.app_titles[a.exe] = a.title;
     }
+    // Capture watchdog. The system says an app plays, its capture brought
+    // sound before, but nothing for 5 s: the capture may have broken (macOS
+    // can hand a tap only zeros until its audio service restarts). Replace it
+    // once per silence: drop the pipe, and the loop above opens a new capture
+    // next time. If sound comes back, all is well; if not, the app shows
+    // "no sound coming in" (also what a paused app with an open stream does).
+    const uint64_t now = now_ms();
+    std::map<std::string, std::string> capture_state;
+    std::set<uint32_t> rebuild;
+    for (auto &p : pipes) {
+        if (p.get() == test_pipe_) continue;
+        auto a = std::find_if(list.begin(), list.end(), [&](auto &s) { return s.pid == p->pid; });
+        bool playing = on_cable && a != list.end() && a->active;
+        if (p->last_sound && now - p->last_sound < 1000) rebuilt_at_.erase(p->pid);  // sound again
+        auto r = rebuilt_at_.find(p->pid);
+        uint64_t silent_for = now - std::max(p->last_sound, p->opened_at);
+        if (playing && silent_for > 5000) {
+            if (r == rebuilt_at_.end() && p->last_sound) {
+                rebuild.insert(p->pid);
+                rebuilt_at_[p->pid] = now;
+                capture_state[p->exe] = "reconnecting";
+                fprintf(stderr, "openthx: %s (pid %lu) plays but its capture brought no sound for 5 s: reconnecting it\n",
+                        p->exe.c_str(), (unsigned long)p->pid);
+            } else if (r != rebuilt_at_.end()) {
+                capture_state[p->exe] = "silent";
+            }
+        } else if (r != rebuilt_at_.end() && p->last_sound < r->second) {
+            capture_state[p->exe] = "reconnecting";  // the new capture has brought no sound yet
+        }
+    }
+    for (auto it = rebuilt_at_.begin(); it != rebuilt_at_.end();)  // apps that went away
+        it = std::any_of(list.begin(), list.end(), [&](auto &s) { return s.pid == it->first; }) ? std::next(it) : rebuilt_at_.erase(it);
     pipes.erase(std::remove_if(pipes.begin(), pipes.end(),
                                [&](auto &p) {
+                                   if (rebuild.count(p->pid) && p.get() != test_pipe_) return true;  // reopened next time
                                    if (p.get() == test_pipe_) {
                                        bool done = test_queue_.empty() && p->fifo.empty();
                                        if (done) test_pipe_ = nullptr;
@@ -341,6 +374,7 @@ void Engine::follow_apps(const std::vector<AppSession> &list) {
     std::vector<std::string> new_modes;
     {
         std::lock_guard<std::mutex> g(st.lock);
+        st.capture_state.swap(capture_state);
         st.active_apps.clear();
         for (auto &p : pipes)
             if (p.get() != test_pipe_) st.active_apps.push_back(p->exe);
@@ -526,6 +560,7 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
                 if ((int)(i % channels) >= 2) surround_peak = std::max(surround_peak, fabsf(block_in_[i]));
             }
             block_peak = std::max(block_peak, pipe_peak);
+            if (pipe_peak > 0) p->last_sound = now_ms();
             if (p.get() != test_pipe_) peaks[p->exe] = std::max(peaks[p->exe], pipe_peak);
             if (p.get() != test_pipe_ && p->thx_channels == 0) {
                 if (pipe_peak == 0) continue;  // nothing heard yet: THX starts on the app's first sound
