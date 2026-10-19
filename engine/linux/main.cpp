@@ -335,15 +335,23 @@ int main(int argc, char **argv) {
                 o = &resampled;
             }
             const std::vector<float> &out = *o;
-            // openTHX's sink volume (the system volume) applies to the mix,
-            // as the cable's volume is mirrored onto the headphones on Windows.
+            // openTHX's sink volume (the system volume) applies to the mix;
+            // the headphones keep their own, as on Windows. Ramped across the
+            // block, so moving it makes no zipper noise.
+            static float applied = 1.0f;
             float g = audio.gain();
-            if (g == 1.0f) {
+            if (g == 1.0f && applied == 1.0f) {
                 if (!audio.out.push(out.data(), out.size())) audio.glitches++;
                 return;
             }
             std::vector<float> v(out);
-            for (float &x : v) x *= g;
+            const size_t frames = v.size() / 2;
+            for (size_t f = 0; f < frames; f++) {
+                float k = applied + (g - applied) * (f + 1) / frames;
+                v[f * 2] *= k;
+                v[f * 2 + 1] *= k;
+            }
+            applied = g;
             if (!audio.out.push(v.data(), v.size())) audio.glitches++;
         });
         if (stats_every <= 0) continue;

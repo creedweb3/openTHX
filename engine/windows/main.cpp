@@ -12,10 +12,10 @@
 // Profiles are Settings protobufs in --profiles: device.pb and comm.pb hold the
 // device-wide and voice-chat settings, every other *.pb is an app profile.
 //
-// Volume: like RZTHXService, the engine plays full-level audio and mirrors the
-// volume of the --volume playback device (the cable apps play into) onto the
-// headphones' own volume, so the slider means the same as with real THX. In
-// compare mode real THX drives the headphone volume itself.
+// Volume: three sliders, each on its own, as with real THX: the app's own, the
+// --volume playback device's (the cable apps play into: openTHX's volume,
+// applied to the mix in the engine, as Razer applies THX Spatial's), and the
+// headphones' own, which the engine never touches.
 //
 // Compare mode (Windows only): the unprocessed input is sent to the real THX
 // Spatial endpoint instead, so the user can switch between openTHX and THX.
@@ -879,6 +879,8 @@ int main(int argc, char **argv) {
     std::string preferred = out_name;
     auto hp = std::make_unique<Output>();
     std::vector<float> ear_in(kBlock), ear_out;
+    std::vector<float> scaled;  // the mix at openTHX's volume
+    float cable_gain = 1.0f;    // openTHX's volume as applied to the last block
     std::string failed;  // a device that would not open; tried again after 3 s
     ULONGLONG failed_at = 0;
     // Open `name`, then close the device playing now, so the gap is only the
@@ -1061,22 +1063,35 @@ int main(int argc, char **argv) {
         eng.drain();
         eng.apply_control();
         eng.speaker_test();
-        eng.mix([&](const std::vector<float> &out) {
+        eng.mix([&](const std::vector<float> &mixed) {
             if (!hp->ren.client) return;  // no device to play to right now
-            // Mirror the cable slider onto the headphones while the cable is the
-            // output (with real THX, its service sets the headphone volume).
-            if (volume && hp->volume && (eng.mode == "openthx" || eng.mode == "bypass")) {
-                float level = 0.0f, current = -1.0f;
-                BOOL mute = FALSE, current_mute = FALSE;
-                volume->GetMasterVolumeLevelScalar(&level);
+            // openTHX's own volume: the cable's slider (the default device, so
+            // the volume keys and the sound flyout move it), applied to the mix
+            // in the engine as Razer applies THX Spatial's, at its dB value.
+            // The headphones keep their own slider: app x openTHX x headphones,
+            // each set on its own, as with real THX (and as on Linux).
+            float target = 1.0f;
+            if (volume) {
+                float db = 0.0f;
+                BOOL mute = FALSE;
+                volume->GetMasterVolumeLevel(&db);
                 volume->GetMute(&mute);
-                hp->volume->GetMasterVolumeLevelScalar(&current);
-                hp->volume->GetMute(&current_mute);
-                if (fabsf(level - current) > 0.001f) hp->volume->SetMasterVolumeLevelScalar(level, nullptr);
-                if (mute != current_mute) hp->volume->SetMute(mute, nullptr);
+                target = mute ? 0.0f : powf(10.0f, db / 20.0f);
                 std::lock_guard<std::mutex> g(st.lock);
-                st.gain = mute ? 0.0f : level;
+                st.gain = target;
             }
+            const std::vector<float> *o = &mixed;
+            if (target != 1.0f || cable_gain != 1.0f) {  // ramped across the block: no zipper noise when it moves
+                scaled.resize(mixed.size());
+                for (int f = 0; f < kBlock; f++) {
+                    float g = cable_gain + (target - cable_gain) * (f + 1) / kBlock;
+                    scaled[f * 2] = mixed[f * 2] * g;
+                    scaled[f * 2 + 1] = mixed[f * 2 + 1] * g;
+                }
+                cable_gain = target;
+                o = &scaled;
+            }
+            const std::vector<float> &out = *o;
             Stream &ren = hp->ren;
             if (ren.rate == kRate) {
                 ren.fifo.insert(ren.fifo.end(), out.begin(), out.end());
