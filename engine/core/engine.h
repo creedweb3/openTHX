@@ -46,15 +46,22 @@ struct AppPipe {
     bool failed = false;
     FILE *dump_in = nullptr, *dump_out = nullptr;  // OPENTHX_DUMP debugging
 
-    // Switch smoothing (Engine::mix). New settings are not swapped into a
-    // playing THX instance at once (THX jumps, a "chirp"): the app fades
-    // out, the settings apply, a short hold lets THX's worker take them, and
-    // it fades back in. Spatial off crossfades between THX and the dry sound.
+    // Seamless settings changes (Engine::mix). New settings are never swapped
+    // into the playing THX instance (THX jumps, a "chirp"): a second instance
+    // starts with them, takes the same audio unheard until it has settled,
+    // then the output crossfades to it and it replaces the first. No gap, no
+    // dip. Spatial off crossfades between THX and the dry sound.
+    std::unique_ptr<ThxBackend> next_thx;  // the instance taking over, while it settles and fades in
+    int warm = 0;                          // blocks it has processed unheard
+    int xfade = -1;                        // blocks into the crossfade, -1 before it
+    bool has_next = false;                 // settings waiting for a new instance
+    Blob next_s, next_d, next_c;
+    uint64_t next_at = 0;      // not before
+    // The fallback when a second instance cannot start: fade out, apply to
+    // the playing instance, hold, fade in (a 60 ms dip).
+    bool dip = false;
     float level = 1;           // this app's switch gain now (0..1)
     float wet = 1;             // 1: THX's output, 0: the dry sound (spatial off)
-    bool has_next = false;     // settings waiting to be applied
-    Blob next_s, next_d, next_c;
-    uint64_t next_at = 0;      // not before (edits wait until the slider rests)
     int hold = 0;              // blocks to stay silent after applying
     bool closing = false;      // fading out before the pipe is closed
     uint64_t closing_since = 0;
@@ -161,7 +168,9 @@ private:
     uint64_t test_start_ = 0;
     uint32_t test_seed_ = 12345;
     const char *dump_dir_;
-    std::vector<float> block_in_, block_out_, mix_;
+    std::vector<float> block_in_, block_out_, mix_, block_next_;
+    // A second instance for new settings: start it, or feed it and crossfade.
+    void handover(AppPipe &p);
     // Fade in after a switch to openTHX, so audio arriving before the app's
     // volume is known is not heard. Real THX has no fade; within a mode the
     // output is left untouched.

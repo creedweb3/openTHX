@@ -181,22 +181,81 @@ void Engine::queue_settings(AppPipe &p, const Blob &s, const Blob &d, const Blob
     p.next_s = fix_zero_ranges(s);  // a distance of 0 would silence THX for good
     p.next_d = fix_zero_ranges(d);
     p.next_c = c;
-    p.has_next = true;  // a newer change replaces one still waiting: one fade for both
     p.next_at = now_ms() + delay_ms;
+    if (p.next_thx && p.xfade < 0 && delay_ms == 0) {
+        // Still settling unheard: it takes the newer settings and settles again.
+        p.next_thx->set_settings(p.next_s, p.next_d, p.next_c);
+        p.warm = 0;
+        return;
+    }
+    p.has_next = true;  // a newer change replaces one still waiting
 }
 
-// Fade out over 20 ms, apply the settings, hold 20 ms (THX's worker takes
-// them in), fade in over 20 ms. One block is 10 ms.
+// Hand over to a second THX instance with the new settings (AppPipe::next_thx):
+// it starts (its own thread or the Wine host, so this block is not held
+// up), processes the same audio unheard for kWarm blocks so its start and
+// its settings have settled, then the output crossfades to it over kFade
+// blocks (equal gain: the two are the same music, so the level stays even)
+// and it replaces the old one. block_out_ holds the old instance's output.
+void Engine::handover(AppPipe &p) {
+    constexpr int kWarm = 10, kFade = 6;  // 100 ms settling, 60 ms crossfade
+    if (p.has_next && now_ms() >= p.next_at && !p.next_thx) {
+        p.has_next = false;
+        std::unique_ptr<ThxBackend> t = audio_.make_thx();
+        t->verbose = verbose;
+        bool ok = t->load();
+        if (ok) {
+            t->set_settings(p.next_s, p.next_d, p.next_c);
+            ok = t->start_async(p.thx_channels, kBlock);
+        }
+        if (ok) {
+            p.next_thx = std::move(t);
+            p.warm = 0;
+            p.xfade = -1;
+        } else {
+            p.dip = true;  // no second instance: the short dip on the playing one instead
+            fprintf(stderr, "openthx: %s: no second THX instance for the change; applying it with a short fade\n", p.exe.c_str());
+        }
+    }
+    if (!p.next_thx) return;
+    if (p.next_thx->failed()) {
+        p.next_thx.reset();
+        p.dip = true;
+        return;
+    }
+    if (!p.next_thx->ready()) return;  // still starting: the old one plays on alone
+    block_next_.resize(block_out_.size());
+    p.next_thx->process(block_in_.data(), block_next_.data());
+    if (p.xfade < 0) {
+        if (++p.warm >= kWarm) p.xfade = 0;
+        return;
+    }
+    for (int f = 0; f < kBlock; f++) {
+        float x = ((float)p.xfade + (float)(f + 1) / kBlock) / kFade;  // 0..1 over the crossfade
+        float gn = sinf(x * 1.5707963f), gn2 = gn * gn;                // raised cosine, sums to 1
+        block_out_[f * 2] = block_out_[f * 2] * (1.0f - gn2) + block_next_[f * 2] * gn2;
+        block_out_[f * 2 + 1] = block_out_[f * 2 + 1] * (1.0f - gn2) + block_next_[f * 2 + 1] * gn2;
+    }
+    if (++p.xfade >= kFade) {  // it plays alone from the next block
+        p.thx = std::move(p.next_thx);
+        p.xfade = -1;
+        p.warm = 0;
+    }
+}
+
+// The fallback (no second instance), and an app closing: fade out over
+// 20 ms, apply the settings, hold 20 ms (THX's worker takes them in), fade
+// in over 20 ms. One block is 10 ms.
 void Engine::switch_envelope(AppPipe &p, std::vector<float> &out) {
     constexpr float kStep = 1.0f / (2 * kBlock);  // per frame: 0 to 1 in 20 ms
     const float from = p.level;
     float to = from;
-    bool fade_out = p.closing || (p.has_next && now_ms() >= p.next_at);
+    bool fade_out = p.closing || p.dip;
     if (fade_out) {
         to = std::max(0.0f, from - kStep * kBlock);
-        if (to == 0.0f && p.has_next && !p.closing) {
+        if (to == 0.0f && p.dip && !p.closing) {
             p.thx->set_settings(p.next_s, p.next_d, p.next_c);
-            p.has_next = false;
+            p.dip = false;
             p.hold = 2;
         }
     } else if (p.hold > 0) {
@@ -438,9 +497,10 @@ void Engine::apply_control() {
         if (!path.empty() && next_stream != device_) write_file(path, next_stream);
         for (auto &p : pipes) {
             if (path.empty() ? p->exe == focus : p->stream_path == path) {
-                // A slider sends an edit every 120 ms while it moves: apply
-                // once it rests 250 ms, with one fade, not a dip per step.
-                queue_settings(*p, next_stream, device_, comm_, 250);
+                // A slider sends an edit every 120 ms while it moves: each one
+                // goes to the instance settling to take over, which settles
+                // again; the crossfade follows once the slider rests.
+                queue_settings(*p, next_stream, device_, comm_);
                 p->settings_key = "edited";
             } else {
                 apply_settings(*p);
@@ -592,6 +652,7 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
                 p->wet = fade_on_switch_ ? (wet_to > wet_from ? std::min(1.0f, wet_from + 1.0f / 3) : std::max(0.0f, wet_from - 1.0f / 3))
                                          : wet_to;
             p->thx->process(block_in_.data(), block_out_.data());
+            if (p.get() != test_pipe_) handover(*p);  // new settings: a second instance takes over seamlessly
             if (wet_from < 1.0f || p->wet < 1.0f) {
                 const int in_ch = p->thx_channels;
                 for (int f = 0; f < kBlock; f++) {
@@ -607,9 +668,10 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
                         block_out_[f * 2 + 1] = r;
                         continue;
                     }
-                    // Equal-power crossfade across the block.
-                    float w = (wet_from + (p->wet - wet_from) * (f + 1) / kBlock) * 1.5707963f;
-                    float gw = sinf(w), gd = cosf(w);
+                    // Raised-cosine crossfade (gains sum to 1): THX's output and
+                    // the dry sound are the same music, so the level stays even.
+                    float w = sinf((wet_from + (p->wet - wet_from) * (f + 1) / kBlock) * 1.5707963f);
+                    float gw = w * w, gd = 1.0f - gw;
                     block_out_[f * 2] = block_out_[f * 2] * gw + l * gd;
                     block_out_[f * 2 + 1] = block_out_[f * 2 + 1] * gw + r * gd;
                 }

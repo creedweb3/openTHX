@@ -272,6 +272,20 @@ void ThxRemote::process(const float *in, float *out) {
     if (!waiting_.empty()) waiting_.erase(waiting_.begin(), waiting_.begin() + n);
 }
 
+bool ThxRemote::ready() {
+    if (!ready_ && !failed_ && loaded_) {
+        host_.poll();
+        ready_ = host_.started(id_, start_ms);
+        failed_ = host_.start_failed(id_);
+    }
+    return ready_;
+}
+
+bool ThxRemote::failed() {
+    ready();
+    return failed_;
+}
+
 void ThxRemote::stop() { host_.request(STOP, id_, nullptr, 0); }
 
 void ThxRemote::set_enabled(bool on) {

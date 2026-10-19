@@ -618,7 +618,24 @@ struct AppVolume {
 struct ThxLocal : ThxBackend {
     ThxApo apo;
     std::wstring dll;
+    // start_async: THX's start (tens of ms) runs on its own thread, so the
+    // worker keeps mixing meanwhile. 0: started in place, 1: starting, 2: ok, 3: failed.
+    std::atomic<int> state{0};
+    std::thread starter;
     explicit ThxLocal(std::wstring path) : dll(std::move(path)) {}
+    ~ThxLocal() override {
+        if (starter.joinable()) starter.join();
+    }
+    bool start_async(int in_channels, int frames) override {
+        state = 1;
+        starter = std::thread([this, in_channels, frames] {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // as the worker; THX's settings object is COM
+            state = apo.start(in_channels, frames) ? 2 : 3;
+        });
+        return true;
+    }
+    bool ready() override { return state == 0 || state == 2; }
+    bool failed() override { return state == 3; }
     bool load() override {
         apo.verbose = verbose;
         return apo.load(dll.c_str());

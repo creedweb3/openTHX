@@ -22,6 +22,13 @@ public:
     virtual void stop() = 0;
     virtual void set_enabled(bool on) = 0;
 
+    // A second instance started while the first one plays (Engine's seamless
+    // settings change): start without holding up the caller's audio; ready()
+    // once it can process, failed() if it never will. Default: start() as is.
+    virtual bool start_async(int in_channels, int frames) { return start(in_channels, frames); }
+    virtual bool ready() { return true; }
+    virtual bool failed() { return false; }
+
     bool verbose = false;  // THX's trace in the log
 };
 
