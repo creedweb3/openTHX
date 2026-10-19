@@ -3,6 +3,7 @@ Type=Application
 Name=openTHX
 Comment=THX Spatial Audio for your headphones
 Exec=sh -c '"$HOME/.local/opt/openthx/app/openthx"'
+Icon=openthx
 Terminal=false
 Categories=AudioVideo;Audio;
 StartupWMClass=dev.openthx.openthx

@@ -4,7 +4,7 @@
 #
 #   packaging/linux/make_tarball.sh
 #   cp dist/openTHX-linux-x86_64.tar.gz packaging/linux/ && cd packaging/linux && makepkg -si
-#   openthx-setup        # once per user: the Wine prefix with the DLL
+#   openthx-setup        # once per user: Wine prefix with the DLL, profiles, PipeWire drop-ins, unit
 pkgname=openthx
 pkgver=0.3
 pkgrel=1
@@ -22,8 +22,12 @@ package() {
     cd "$srcdir/openTHX"
     local o="$pkgdir/opt/openthx"
     install -dm755 "$o"
-    # Same layout as the tarball, so setup.sh (--prefix-only) finds the DLL and the host.
+    # Same layout as the tarball, so setup.sh finds the DLL and the host. The
+    # script stays at /opt/openthx/packaging/linux/setup.sh: from there it
+    # knows it is the package's (per-user steps only) and the app finds it.
     cp -a engine thx app profiles packaging docs "$o/"
+    [ -x "$o/packaging/linux/setup.sh" ] ||
+        { echo "the tarball has no packaging/linux/setup.sh: rebuild it with make_tarball.sh" >&2; return 1; }
     install -Dm644 README.txt "$o/README.txt"
     chmod -R u+w,go-w "$o"
 
@@ -45,9 +49,9 @@ WRAP
 
     install -Dm755 /dev/stdin "$pkgdir/usr/bin/openthx-setup" <<'SETUP'
 #!/bin/sh
-# One-time per-user step: the Wine prefix with RZTHXHPAPO.dll. Other setup.sh
-# options pass through: openthx-setup --check, --dry-run, ...
-[ $# -gt 0 ] || set -- --prefix-only
+# One-time per-user steps (setup.sh sees it runs from /opt/openthx): the Wine
+# prefix with RZTHXHPAPO.dll, the profiles, the PipeWire drop-ins and the unit.
+# setup.sh options pass through: openthx-setup --check, --dry-run, --prefix-only, ...
 exec /opt/openthx/packaging/linux/setup.sh "$@"
 SETUP
     # openthx-ctl reads control.token from the per-user profiles folder.
@@ -57,6 +61,9 @@ SETUP
 
     sed 's|^Exec=.*|Exec=openthx|' packaging/linux/openthx.desktop |
         install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/openthx.desktop"
+    # Icon=openthx in the .desktop file; pacman's gtk-update-icon-cache hook
+    # refreshes the hicolor cache.
+    install -Dm644 packaging/linux/openthx.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/openthx.png"
 
     # Per-user profiles folder; /usr/bin/openthx --prepare creates it first.
     sed -e 's|^WorkingDirectory=.*|WorkingDirectory=%h|' \

@@ -10,7 +10,8 @@
 //
 // --out: the headphones (part of the device name; default profiles/output.txt,
 // else the default output). --sink: the virtual device apps play into
-// (default "openTHX", else "BlackHole 16ch"). --capture mix reads the
+// (default "openTHX" if there is one, else "same": the apps are tapped on
+// the headphones themselves; "BlackHole 16ch" only when named). --capture mix reads the
 // virtual device's input side as one app (no per-app THX, no consent needed).
 // OPENTHX_STATS=<seconds> logs the worker's timing that often.
 

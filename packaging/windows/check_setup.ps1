@@ -162,14 +162,23 @@ function Repair($item) {
 $items = @(Test-All)
 if ($Fix) {
     $errors = @{}
+    $repaired = @{}
     foreach ($i in $items) {
         if ($i.ok -or -not $i.fix -or ($onlyIds -and $onlyIds -notcontains $i.id)) { continue }
         # The 7.1 format needs the cable installed in this same run.
         if ($i.id -eq 'cable71' -and -not (@(Test-All) | Where-Object { $_.id -eq 'cable' -and $_.ok })) { continue }
-        try { Repair $i } catch { $errors[$i.id] = "$($_.Exception.Message)".ToLower() }
+        try { Repair $i; $repaired[$i.id] = $true } catch { $errors[$i.id] = "$($_.Exception.Message)".ToLower() }
     }
     $items = @(Test-All)
-    foreach ($i in $items) { if ($errors[$i.id]) { $i.detail = "fix failed: $($errors[$i.id])" } }
+    foreach ($i in $items) {
+        if ($errors[$i.id]) { $i.detail = "fix failed: $($errors[$i.id])" }
+        # A driver install that went through but is not there yet: Windows
+        # loads new audio drivers only after a restart.
+        elseif ($repaired[$i.id] -and -not $i.ok -and $i.id -in 'cable', 'cable71') {
+            $i.detail = 'installed: restart windows, then run the check again'
+            $i.needs = @('reboot')
+        }
+    }
 }
 ConvertTo-Json -Compress -Depth 3 @($items)
 if ($items | Where-Object { -not $_.ok }) { exit 1 }

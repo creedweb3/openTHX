@@ -1,13 +1,15 @@
 post_install() {
     cat <<'MSG'
-openTHX: one-time step per user, as that user (not root):
+openTHX: one-time setup per user, as that user (not root):
 
     openthx-setup
 
-It makes the Wine prefix with your RZTHXHPAPO.dll. Then start openthx, and
-for the engine at every login:
+It makes the Wine prefix with your RZTHXHPAPO.dll, copies the profiles to
+~/.config/openthx, installs the PipeWire drop-ins and asks to start the engine
+at every login. Then open openTHX from the launcher (or run openthx).
 
-    systemctl --user enable --now openthx-engine.service
+To see what is missing later: openthx-setup --check, or "check setup" on
+the app's settings tab (it runs the same check).
 
 Realtime scheduling: sudo gpasswd -a $USER realtime (needs realtime-privileges).
 MSG

@@ -1,22 +1,27 @@
 #!/bin/bash
 # openTHX setup for macOS, docs/MACOS_SETUP.md. Checks and installs what the
-# engine and the Wine host need: Rosetta 2 (Apple Silicon), Homebrew, the
-# BlackHole 16ch virtual device, Wine (Gcenx's macOS build in /Applications),
-# the private Wine prefix with your RZTHXHPAPO.dll, the profiles, and with
-# --login a LaunchAgent that starts the engine at every login. Safe to run
-# again: it fixes only what is missing. The app's "check setup" button runs
-# this script from openTHX.app/Contents/Resources.
+# engine and the Wine host need: Rosetta 2 (Apple Silicon), Wine (Gcenx's
+# macOS build in /Applications), the private Wine prefix with your
+# RZTHXHPAPO.dll, the profiles, no quarantine flag on openTHX.app and the
+# engine, and with --login a LaunchAgent that starts the engine at every
+# login. The engine captures each app on the headphones themselves (CoreAudio
+# process taps, macOS 14.2+), so no virtual device is needed; BlackHole 16ch
+# (and Homebrew to install it) only with --with-blackhole. Safe to run again:
+# it fixes only what is missing. The app's "check setup" button runs this
+# script from openTHX.app/Contents/Resources.
 #
 #   packaging/macos/setup.sh [install] [options]
 #   packaging/macos/setup.sh --check     report each requirement (✓ / ✗) and
 #                                        change nothing; exit 1 if one is missing
 #
 # Options:
-#   --root <dir>   folder holding engine/, thx/ and profiles/ (default: found
-#                  from this script: the repo, or openTHX.app/Contents/Resources)
-#   --login        install the LaunchAgent (engine at every login)
-#   --dry-run      print what would change, change nothing
-#   --yes          take the default answer to every question
+#   --root <dir>       folder holding engine/, thx/ and profiles/ (default: found
+#                      from this script: the repo, or openTHX.app/Contents/Resources)
+#   --login            install the LaunchAgent (engine at every login)
+#   --with-blackhole   also install Homebrew's BlackHole 16ch (optional: only for
+#                      the engine's --sink BlackHole / --capture mix)
+#   --dry-run          print what would change, change nothing
+#   --yes              take the default answer to every question
 set -euo pipefail
 
 # <root>/packaging/macos/setup.sh, in the repo and inside Contents/Resources.
@@ -33,13 +38,14 @@ log_dir=$HOME/Library/Logs/openthx
 dll_sha=64eebc3ce32c592720dfe795f13099d5191e64b435f8409f30cc268e8b0ea86c
 blackhole_driver=/Library/Audio/Plug-Ins/HAL/BlackHole16ch.driver
 
-action=install dry=0 yes=0 login=0
+action=install dry=0 yes=0 login=0 blackhole=0
 while [ $# -gt 0 ]; do
     case $1 in
         install) action=install ;;
         --check) action=check ;;
         --root) root=$(cd "${2:?--root needs a folder}" && pwd -P); shift ;;
         --login) login=1 ;;
+        --with-blackhole) blackhole=1 ;;
         --dry-run) dry=1 ;;
         --yes) yes=1 ;;
         -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
@@ -55,7 +61,7 @@ dll=$root/thx/RZTHXHPAPO.dll
 say() { printf '\033[1m:: %s\033[0m\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
 die() { printf 'setup: %s\n' "$*" >&2; exit 1; }
-short() { printf '%s' "${1/#"$HOME"/\~}"; }
+short() { local t='~'; printf '%s' "${1/#"$HOME"/$t}"; }   # macOS bash 3.2 keeps a \~ literally
 sha256() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1; }
 
 # run <command...>: runs it, or prints it in a dry run.
@@ -112,6 +118,23 @@ wine_drivers_off() {
 agent_loaded() { launchctl print "gui/$(id -u)/$agent_label" >/dev/null 2>&1; }
 engine_running() { pgrep -x -u "$(id -u)" openthx-engine >/dev/null; }
 quarantined() { xattr -p com.apple.quarantine "$1" >/dev/null 2>&1; }
+# Process taps (the engine's per-app capture) need macOS 14.2.
+taps_ok() {
+    local maj min
+    IFS=. read -r maj min _ <<<"$(sw_vers -productVersion 2>/dev/null || echo 0)"
+    ((maj > 14 || (maj == 14 && ${min:-0} >= 2)))
+}
+# The openTHX.app this setup belongs to: the bundle it runs from, else
+# /Applications/openTHX.app; nothing when neither (a run from the repo).
+# A quarantined app opened from the dmg or Downloads runs from a read-only
+# copy (App Translocation): that one is not it.
+app_bundle() {
+    case $root in
+        */AppTranslocation/*) ;;
+        *.app/Contents/Resources) printf '%s' "${root%/Contents/Resources}"; return 0 ;;
+    esac
+    if [ -d /Applications/openTHX.app ]; then printf '%s' /Applications/openTHX.app; fi
+}
 
 # --- install ---------------------------------------------------------------
 
@@ -132,7 +155,7 @@ find_sources() {
         if [ -f "$f" ]; then note "found: $(short "$f")"; else note "missing: $(short "$f")"; missing=1; fi
     done
     if [ -f "$dll" ] && [ "$(sha256 "$dll")" != "$dll_sha" ]; then
-        die "$dll is not the analysed THX build (SHA-256 must be $dll_sha)"
+        die "$dll is not the analysed THX build (SHA-256 must be $dll_sha): copy RZTHXHPAPO.dll from C:\\Windows\\System32 of a PC with Razer's THX Spatial Audio, then run setup again"
     fi
     if ((missing)); then
         ((dry)) || die "build the engine (engine/macos/build.sh), copy openthx-thxhost.exe from Windows (engine\\build.cmd) and RZTHXHPAPO.dll (C:\\Windows\\System32) into $root, or pass --root"
@@ -141,8 +164,33 @@ find_sources() {
     # A download or a dmg leaves the quarantine flag; the app's Gatekeeper
     # "open anyway" does not clear it on the engine it spawns.
     for f in "$engine" "$thxhost"; do
-        if [ -f "$f" ] && quarantined "$f"; then run xattr -d com.apple.quarantine "$f"; note "quarantine cleared: $(short "$f")"; fi
+        if [ -f "$f" ] && quarantined "$f"; then
+            run xattr -d com.apple.quarantine "$f" || die "cannot clear the quarantine flag on $f: drag openTHX to Applications, open it from there and run setup again"
+            note "quarantine cleared: $(short "$f")"
+        fi
     done
+}
+
+# An unsigned app from a dmg or a download keeps the quarantine flag: every
+# launch goes through Gatekeeper and macOS may run it from a read-only copy.
+step_app() {
+    say "openTHX.app"
+    local app
+    app=$(app_bundle)
+    case $root in
+        */AppTranslocation/*) note "macOS runs this openTHX from a read-only copy: drag it to Applications, open it from there, run setup again" ;;
+    esac
+    if [ -z "$app" ]; then note "not in /Applications (fine when running from the repo)"; return 0; fi
+    case $app in
+        /Volumes/*) note "runs from the dmg: drag openTHX to Applications, open it from there, run setup again"; return 0 ;;
+    esac
+    if quarantined "$app"; then
+        run xattr -dr com.apple.quarantine "$app" || die "cannot clear the quarantine flag: run  xattr -dr com.apple.quarantine \"$app\"  in Terminal"
+        note "quarantine cleared: $(short "$app")"
+        changed=1
+    else
+        note "not quarantined: $(short "$app")"
+    fi
 }
 
 step_rosetta() {
@@ -151,28 +199,31 @@ step_rosetta() {
     elif rosetta_ok; then note "installed"
     else
         # Wine's macOS builds are x86_64; Rosetta runs them on Apple Silicon.
-        run softwareupdate --install-rosetta --agree-to-license
+        run softwareupdate --install-rosetta --agree-to-license || die "Rosetta 2 did not install: run  softwareupdate --install-rosetta --agree-to-license  in Terminal, then setup again"
     fi
 }
 
+# Homebrew and BlackHole: only with --with-blackhole. The engine taps each app
+# on the headphones themselves; a virtual device is needed only for its
+# --sink BlackHole or --capture mix.
 step_homebrew() {
-    say "Homebrew"
+    say "Homebrew (for BlackHole only)"
     if brew_path; then
         note "$(command -v brew)"
     else
         note "not installed. Homebrew's own installer is interactive; run it first:"
         note '  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-        ((dry)) || die "Homebrew is needed for BlackHole (brew install --cask blackhole-16ch)"
+        ((dry)) || die "--with-blackhole needs Homebrew: install it with the line above, then run setup again (or leave out --with-blackhole: openTHX does not need BlackHole)"
     fi
 }
 
 step_blackhole() {
-    say "BlackHole 16ch (the virtual output device apps play into)"
+    say "BlackHole 16ch (optional virtual output device)"
     if blackhole_ok; then
         note "installed: $blackhole_driver"
     elif brew_path || ((dry)); then
         # The cask runs a pkg installer: macOS asks for your password.
-        run brew install --cask blackhole-16ch
+        run brew install --cask blackhole-16ch || die "brew install --cask blackhole-16ch failed: see brew's message above, fix it and run setup again"
         reboot_note=1
     else
         note "skipped: no Homebrew"
@@ -183,9 +234,12 @@ step_blackhole() {
     elif ((dry)) && ! blackhole_ok; then
         note "[dry-run] would offer to restart coreaudiod so the device appears"
     elif ask "restart coreaudiod now so the BlackHole 16ch device appears (audio stops for a moment)?"; then
-        run sudo killall coreaudiod
-        sleep 2
-        blackhole_device && note "device present" || reboot_note=1
+        if run sudo killall coreaudiod; then
+            sleep 2
+            blackhole_device && note "device present" || reboot_note=1
+        else
+            reboot_note=1
+        fi
     else
         reboot_note=1
     fi
@@ -217,17 +271,17 @@ step_wine() {
     fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/openthx-wine.XXXXXX")
     tar=$tmp/$(basename "$url")
-    curl -fL --proto '=https' --progress-bar -o "$tar" "$url"
+    curl -fL --proto '=https' --progress-bar -o "$tar" "$url" || { rm -rf "$tmp"; die "the Wine download failed: check the internet connection and run setup again"; }
     got=$(sha256 "$tar")
     # Quarantine is cleared below only because the file is exactly the pinned one.
     [ "$got" = "$want" ] || { rm -rf "$tmp"; die "$(basename "$tar"): SHA-256 $got is not the pinned $want; not installing it"; }
     note "SHA-256 matches the pinned Wine $wine_version"
     mkdir -p "$support"
     printf '%s  %s\n' "$got" "$(basename "$tar")" >"$wine_sha_file"
-    tar xf "$tar" -C "$tmp"
+    tar xf "$tar" -C "$tmp" || { rm -rf "$tmp"; die "cannot unpack $(basename "$tar") (disk full?): free space and run setup again"; }
     app=$(find "$tmp" -maxdepth 2 -name '*.app' -type d | head -1)
-    [ -n "$app" ] && [ -x "$app/Contents/Resources/wine/bin/wine" ] || die "no Wine app bundle inside $(basename "$tar")"
-    mv "$app" "$wine_app"
+    [ -n "$app" ] && [ -x "$app/Contents/Resources/wine/bin/wine" ] || die "no Wine app bundle inside $(basename "$tar"): report it; the pinned release changed"
+    mv "$app" "$wine_app" || { rm -rf "$tmp"; die "cannot move Wine to $wine_app: check that /Applications is writable for your user (an admin account) and run setup again"; }
     xattr -dr com.apple.quarantine "$wine_app" 2>/dev/null || true
     rm -rf "$tmp"
     note "installed $wine_app"
@@ -242,7 +296,7 @@ step_prefix() {
         note "exists"
     else
         run mkdir -p "$prefix"
-        run env WINEPREFIX="$prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" wineboot -i
+        run env WINEPREFIX="$prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" wineboot -i || die "wineboot failed (the messages above say why): delete $(short "$prefix") and run setup again"
     fi
     # No audio or graphics drivers inside the prefix: the host never opens audio.
     if wine_drivers_off; then
@@ -336,8 +390,9 @@ step_agent() {
     else
         # bootout + bootstrap re-reads the plist; kickstart alone would not.
         run launchctl bootout "gui/$(id -u)" "$agent" 2>/dev/null || true
-        run launchctl bootstrap "gui/$(id -u)" "$agent"
+        run launchctl bootstrap "gui/$(id -u)" "$agent" || die "launchctl bootstrap failed: log out and in (the agent loads at login), or run setup without --login"
         note "loaded; log in $(short "$log_dir/engine.log")"
+        note "its engine asks macOS itself for System Audio Recording (System Settings > Privacy & Security > Screen & System Audio Recording)"
     fi
 }
 
@@ -366,6 +421,7 @@ step_check() {
         wait "$pid" || rc=$?
         note "engine exited with $rc:"
         tail -8 "$log" | sed 's/^/       /'
+        note "fix what the lines above name, then run setup.sh --check"
         failed=1
     fi
     rm -f "$log"
@@ -375,18 +431,25 @@ install_all() {
     changed=0 reboot_note=0 failed=0
     check_system
     find_sources
+    step_app
     step_rosetta
-    step_homebrew
-    step_blackhole
+    if ((blackhole)); then
+        step_homebrew
+        step_blackhole
+    else
+        say "BlackHole 16ch"
+        note "not needed: openTHX captures apps on the headphones directly (--with-blackhole installs it anyway)"
+    fi
     step_wine
     step_prefix
     step_profiles
     step_agent
     step_check
     say "done"
+    taps_ok || note "macOS $(sw_vers -productVersion 2>/dev/null || echo "?"): per-app capture needs macOS 14.2 or newer; update macOS (Software Update)"
     ((reboot_note)) && note "BlackHole: restart coreaudiod (sudo killall coreaudiod) or reboot before the device shows up"
-    note "per-app sound: macOS asks once for 'audio capture' consent when the engine first taps an app (System Settings > Privacy & Security > Screen & System Audio Recording)"
-    note "open openTHX from Applications (first time: right-click > Open, it is not signed)"
+    note "per-app sound: when openTHX first captures an app, macOS asks once to allow System Audio Recording; allow it (System Settings > Privacy & Security > Screen & System Audio Recording)"
+    note "open openTHX from Applications (first time: right-click > Open, it has no Developer ID)"
     ((failed)) && exit 1
     exit 0
 }
@@ -403,25 +466,37 @@ item() {
 check_all() {
     bad=0
     if [ "$(uname -s)" != Darwin ]; then item 0 macos "this is $(uname -s), not macOS"; exit 1; fi
-    item 1 macos "$(sw_vers -productVersion 2>/dev/null || echo "?") on $(uname -m)"
+    if taps_ok; then item 1 macos "$(sw_vers -productVersion 2>/dev/null || echo "?") on $(uname -m)"
+    else item 0 macos "$(sw_vers -productVersion 2>/dev/null || echo "?"): per-app capture needs macOS 14.2 or newer (Software Update)"; fi
+
+    local app
+    app=$(app_bundle)
+    case $root in
+        */AppTranslocation/*) item 0 app "runs from a read-only copy macOS made: drag openTHX to Applications and open it from there" ;;
+    esac
+    if [ -z "$app" ]; then item 1 app "not in /Applications (fine when running from the repo)"
+    else case $app in
+        /Volumes/*) item 0 app "runs from the dmg: drag openTHX to Applications and open it from there" ;;
+        *) if quarantined "$app"; then item 0 app "$(short "$app") quarantined (setup clears it)"
+           else item 1 app "$(short "$app"), not quarantined"; fi ;;
+    esac; fi
 
     if ! on_arm; then item 1 rosetta "Intel Mac: not needed"
     elif rosetta_ok; then item 1 rosetta "installed"
-    else item 0 rosetta "not installed (softwareupdate --install-rosetta --agree-to-license)"; fi
+    else item 0 rosetta "not installed (setup installs it; or softwareupdate --install-rosetta --agree-to-license)"; fi
 
-    if brew_path; then item 1 homebrew "$(command -v brew)"; else item 0 homebrew "not installed"; fi
-
-    if ! blackhole_ok; then item 0 blackhole "not installed (brew install --cask blackhole-16ch)"
-    elif blackhole_device; then item 1 blackhole "BlackHole 16ch device present"
-    else item 0 blackhole "installed; device not up yet (sudo killall coreaudiod, or reboot)"; fi
+    # Optional: openTHX taps apps on the headphones; BlackHole only for --sink BlackHole / --capture mix.
+    if ! blackhole_ok; then item 1 blackhole "not needed: openTHX captures apps on the headphones directly"
+    elif blackhole_device; then item 1 blackhole "installed (optional; used only with the engine's --sink BlackHole)"
+    else item 1 blackhole "installed (optional); device not up yet (sudo killall coreaudiod, or reboot)"; fi
 
     if wine_ok; then item 1 wine "$(short "$wine_app"), $("$wine_bin/wine" --version 2>/dev/null || echo "?")"
-    else item 0 wine "$(short "$wine_app") missing"; fi
+    else item 0 wine "$(short "$wine_app") missing (setup installs Wine $wine_version)"; fi
 
-    if [ ! -f "$prefix/system.reg" ]; then item 0 "wine prefix" "$(short "$prefix") missing"
+    if [ ! -f "$prefix/system.reg" ]; then item 0 "wine prefix" "$(short "$prefix") missing (setup creates it)"
     elif [ "$(sha256 "$prefix/drive_c/windows/system32/RZTHXHPAPO.dll")" != "$dll_sha" ]; then
-        item 0 "wine prefix" "RZTHXHPAPO.dll missing or a different build"
-    elif ! wine_drivers_off; then item 0 "wine prefix" "audio/graphics drivers not off"
+        item 0 "wine prefix" "RZTHXHPAPO.dll missing or a different build (setup copies it)"
+    elif ! wine_drivers_off; then item 0 "wine prefix" "audio/graphics drivers not off (setup turns them off)"
     else item 1 "wine prefix" "$(short "$prefix") with RZTHXHPAPO.dll"; fi
 
     if [ ! -x "$engine" ]; then item 0 engine "$(short "$engine") missing (engine/macos/build.sh)"
@@ -429,17 +504,19 @@ check_all() {
     elif quarantined "$engine" || quarantined "$thxhost"; then item 0 engine "quarantine flag set (setup clears it)"
     else item 1 engine "$(short "$engine")"; fi
 
-    if [ ! -f "$dll" ]; then item 0 "thx dll" "$(short "$dll") missing"
-    elif [ "$(sha256 "$dll")" != "$dll_sha" ]; then item 0 "thx dll" "not the analysed build"
+    if [ ! -f "$dll" ]; then item 0 "thx dll" "$(short "$dll") missing (copy it from C:\\Windows\\System32 of a PC with Razer's THX Spatial Audio)"
+    elif [ "$(sha256 "$dll")" != "$dll_sha" ]; then item 0 "thx dll" "not the analysed build (needs SHA-256 ${dll_sha:0:8}...)"
     else item 1 "thx dll" "$(short "$dll") (SHA-256 ok)"; fi
 
     local miss='' f
     for f in device.pb spatial.pb; do [ -f "$profiles/$f" ] || miss+="${miss:+ }$f"; done
-    if [ -z "$miss" ]; then item 1 profiles "$(short "$profiles")"; else item 0 profiles "$(short "$profiles"): missing $miss"; fi
+    if [ -z "$miss" ]; then item 1 profiles "$(short "$profiles")"
+    elif [ -d "$profiles" ]; then item 0 profiles "$(short "$profiles"): missing $miss (copy them from $(short "$root/profiles"))"
+    else item 0 profiles "$(short "$profiles") missing (setup copies the bundled ones)"; fi
 
     if [ ! -f "$agent" ]; then item 1 "launch agent" "optional: not installed (setup.sh --login)"
     elif agent_loaded; then item 1 "launch agent" "loaded"
-    else item 0 "launch agent" "$(short "$agent") installed but not loaded"; fi
+    else item 0 "launch agent" "$(short "$agent") installed but not loaded (setup.sh --login loads it)"; fi
 
     if engine_running; then item 1 "engine running" "pid $(pgrep -x -u "$(id -u)" openthx-engine | head -1)"
     else item 1 "engine running" "no (the app starts it)"; fi

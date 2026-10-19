@@ -4,8 +4,10 @@
 # copied into openTHX.app/Contents/Resources, in the same layout as the repo
 # (engine/macos/openthx-engine, engine/openthx-thxhost.exe, thx/, profiles/,
 # packaging/macos/setup.sh), so setup.sh and the engine find each other there.
-# Not signed or notarised (personal use: it holds the THX DLL); the first
-# launch needs right-click > Open, docs/MACOS_SETUP.md.
+# No Developer ID and not notarised (personal use: it holds the THX DLL);
+# the bundle is ad-hoc signed after the files are added (Apple Silicon runs
+# only signed code, and the added files break Flutter's own signature). The
+# first launch needs right-click > Open, docs/MACOS_SETUP.md.
 #
 #   packaging/macos/make_dmg.sh [--app <openthx.app>]
 #
@@ -48,8 +50,14 @@ chmod 755 "$res/engine/macos/openthx-engine" "$res/packaging/macos/setup.sh"
 # cache and the per-app modes (setup.sh copies them to ~/Library/Application
 # Support/openthx/profiles on the first run).
 rsync -a --exclude control.token --exclude icons/ --exclude 'apps/*.pb' "$repo/profiles/" "$res/profiles/"
+# Ad-hoc signature ("-"): the engine first (a Mach-O under Resources is not
+# nested code for --deep), then the bundle, keeping its entitlements (not
+# sandboxed). Without it the app's seal no longer matches its Resources.
+codesign --force -s - "$res/engine/macos/openthx-engine" || die "codesign of the engine failed (Xcode command line tools: xcode-select --install)"
+codesign --force --deep --preserve-metadata=entitlements -s - "$stage/openTHX.app" || die "codesign of openTHX.app failed (Xcode command line tools: xcode-select --install)"
+codesign --verify --deep --strict "$stage/openTHX.app" || die "the ad-hoc signature of openTHX.app does not verify"
 ln -s /Applications "$stage/Applications"
 
 hdiutil create -volname openTHX -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
 rm -rf "$stage"
-echo "Done: $dmg (personal use only: it holds the THX DLL; unsigned, first launch needs right-click > Open)"
+echo "Done: $dmg (personal use only: it holds the THX DLL; ad-hoc signed, no Developer ID: first launch needs right-click > Open)"

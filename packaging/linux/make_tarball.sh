@@ -12,9 +12,18 @@ out=dist/openTHX-linux-x86_64.tar.gz
 bundle=app/build/linux/x64/release/bundle
 
 for f in engine/linux/openthx-engine engine/openthx-thxhost.exe thx/RZTHXHPAPO.dll "$bundle/openthx" \
-    engine/linux/conf/openthx-upmix.conf packaging/linux/{setup.sh,import_windows.sh,openthx-ctl,openthx-icon,openthx-engine.service,openthx.desktop} \
+    engine/linux/conf/openthx-upmix.conf packaging/linux/{setup.sh,import_windows.sh,openthx-ctl,openthx-icon,openthx-engine.service,openthx.desktop,openthx.png} \
     docs/LINUX_SETUP.md; do
-    [ -e "$f" ] || { echo "make_tarball: missing $f (build it first)" >&2; exit 1; }
+    [ -e "$f" ] && continue
+    case $f in
+        engine/linux/openthx-engine) how="build it: sh engine/linux/build.sh" ;;
+        engine/openthx-thxhost.exe) how="build it on Windows (engine\\build.cmd) and copy it here" ;;
+        thx/RZTHXHPAPO.dll) how="copy it from C:\\Windows\\System32 on the Windows machine with Razer THX" ;;
+        "$bundle/openthx") how="build the app: cd app && flutter build linux --release" ;;
+        *) how="it is part of the repo: git checkout -- $f" ;;
+    esac
+    echo "make_tarball: missing $f: $how, then run this again" >&2
+    exit 1
 done
 
 stage=$(mktemp -d)
@@ -31,7 +40,7 @@ mkdir -p "$t/profiles"
 (cd profiles && find . -mindepth 1 -maxdepth 1 ! -name control.token ! -name icons ! -name apps -print0 | xargs -0 cp -a -t "$t/profiles")
 mkdir -p "$t/profiles/apps"
 for f in setup.sh import_windows.sh openthx-ctl openthx-icon; do install -Dm755 "packaging/linux/$f" "$t/packaging/linux/$f"; done
-for f in openthx-engine.service openthx.desktop; do install -Dm644 "packaging/linux/$f" "$t/packaging/linux/$f"; done
+for f in openthx-engine.service openthx.desktop openthx.png; do install -Dm644 "packaging/linux/$f" "$t/packaging/linux/$f"; done
 install -Dm644 docs/LINUX_SETUP.md "$t/docs/LINUX_SETUP.md"
 cat >"$t/README.txt" <<'TXT'
 openTHX for Linux (Arch + PipeWire). Personal use: contains Razer's

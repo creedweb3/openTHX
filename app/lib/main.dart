@@ -1212,7 +1212,11 @@ class _SetupCheckPanelState extends State<SetupCheckPanel> {
     if (needs.isNotEmpty && await showDialog<bool>(context: context, builder: (_) => _FixDialog(items: todo, needs: needs)) != true) return;
     setState(() {
       busy = true;
-      message = Platform.isLinux ? 'setup runs in a terminal. close it when done.' : 'fixing…';
+      message = Platform.isLinux
+          ? 'setup runs in a terminal. close it when done.'
+          : Platform.isMacOS
+              ? 'setup runs in terminal (it may ask for your password). press enter there when it is done.'
+              : 'fixing…';
     });
     final r = await setup.fix(items!);
     if (mounted) {

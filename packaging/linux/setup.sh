@@ -14,6 +14,11 @@
 #   packaging/linux/setup.sh --check     report each requirement (✓ / ✗) and
 #                                        change nothing; exit 1 if one is missing
 #
+# Installed by the openthx package (this script in /opt/openthx, or the
+# package there and no ~/.local/opt/openthx), install does only the per-user
+# steps (Wine prefix, profiles in ~/.config/openthx, PipeWire drop-ins,
+# enabling the unit) and --check checks the package's paths.
+#
 # Options:
 #   --import <dir>       folder from packaging/windows/export_for_linux.ps1
 #                        (profiles, Razer snapshot, DLL and host); replaces the
@@ -31,6 +36,32 @@ repo=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 root=$HOME/.local/opt/openthx           # same as packaging/linux/openthx-engine.service
 prefix=$HOME/.local/share/openthx/wine  # docs/LINUX_PORT.md 3.6
 unit=$HOME/.config/systemd/user/openthx-engine.service
+# The openthx package's folder. OPENTHX_PKG_DIR exists only to test the
+# package mode without writing to /opt.
+pkg_dir=${OPENTHX_PKG_DIR:-/opt/openthx}
+if [ "$repo" = "$pkg_dir" ] || { [ -d "$pkg_dir/engine" ] && [ ! -d "$root" ]; }; then
+    # /opt is root's: the package's files are used where they are, and the
+    # per-user data lives where /usr/bin/openthx keeps it.
+    pkg=1
+    repo=$pkg_dir
+    root=$HOME/.config/openthx
+    unit=/usr/lib/systemd/user/openthx-engine.service
+    engine_bin=$pkg_dir/engine/linux/openthx-engine
+    host_bin=$pkg_dir/engine/openthx-thxhost.exe
+    app_dir=$pkg_dir/app
+    ctl=/usr/bin/openthx-ctl
+    icon=/usr/share/icons/hicolor/512x512/apps/openthx.png
+    setup_cmd=openthx-setup
+else
+    pkg=0
+    engine_bin=$root/engine/openthx-engine
+    host_bin=$root/openthx-thxhost.exe
+    app_dir=$root/app
+    ctl=$HOME/.local/bin/openthx-ctl
+    icon=$HOME/.local/share/icons/hicolor/512x512/apps/openthx.png
+    setup_cmd=$repo/packaging/linux/setup.sh
+fi
+reinstall="reinstall the openthx package (makepkg -si next to its PKGBUILD)"
 dll_sha=64eebc3ce32c592720dfe795f13099d5191e64b435f8409f30cc268e8b0ea86c
 stamp=$(date +%Y%m%d-%H%M%S)
 backup_dir=$HOME/.local/share/openthx/backup-$stamp
@@ -62,14 +93,17 @@ note() { printf '   %s\n' "$*"; }
 die() { printf 'setup: %s\n' "$*" >&2; exit 1; }
 short() { printf '%s' "${1/#"$HOME"/\~}"; }
 
-# run <command...>: runs it, or prints it in a dry run.
+# run <command...>: runs it, or prints it in a dry run. A failure stops setup
+# naming the command, instead of set -e's silent exit.
 run() {
     if ((dry)); then
         local a out=()
         for a in "$@"; do out+=("$(printf '%q' "$a")"); done
         note "[dry-run] ${out[*]}"
     else
-        "$@"
+        local rc=0
+        "$@" || rc=$?
+        ((rc == 0)) || die "'$*' failed (exit $rc): fix the cause shown above and run $(printf '%q' "$setup_cmd") again (finished steps are skipped)"
     fi
 }
 
@@ -109,11 +143,22 @@ user_systemd() { systemctl --user "$@" 2>/dev/null; }
 engine_active() { user_systemd is-active --quiet openthx-engine.service; }
 pkg_missing() { pacman -T "$@" 2>/dev/null || true; }  # prints the missing ones
 
+# engine_answers <tries>: true once the engine's control port takes a
+# connection, trying once a second.
+engine_answers() {
+    local i
+    for ((i = 1; i <= $1; i++)); do
+        { exec 3<>/dev/tcp/127.0.0.1/47800; } 2>/dev/null && { exec 3<&- 3>&-; return 0; }
+        ((i == $1)) || sleep 1
+    done
+    return 1
+}
+
 # --- install ---------------------------------------------------------------
 
 check_system() {
-    [ "$(id -u)" != 0 ] || die "run as your user, not root (it uses sudo where needed)"
-    command -v pacman >/dev/null || die "pacman not found: this script is for Arch Linux"
+    [ "$(id -u)" != 0 ] || die "running as root: run it again as your own user (it uses sudo where needed)"
+    command -v pacman >/dev/null || die "pacman not found: this script is for Arch Linux (docs/LINUX_SETUP.md)"
     ((dry)) && say "dry run: nothing is changed"
     return 0
 }
@@ -131,7 +176,7 @@ find_sources() {
     [ -n "$dll" ] || dll=$(first_file RZTHXHPAPO.dll "$repo/thx")
     [ -f "$dll" ] || die "RZTHXHPAPO.dll not found: pass --dll <file> (copy it from Windows, C:\\Windows\\System32)"
     [ "$(sha256sum "$dll" | cut -d' ' -f1)" = "$dll_sha" ] ||
-        die "$dll is not the analysed THX build (SHA-256 must be $dll_sha)"
+        die "$dll is not the analysed THX build (SHA-256 must be $dll_sha): copy RZTHXHPAPO.dll from C:\\Windows\\System32 of a Windows machine with Razer THX and pass --dll <file>"
     note "DLL: $(short "$dll") (SHA-256 ok)"
 
     [ -n "$thxhost" ] || thxhost=$(first_file openthx-thxhost.exe "$repo/engine")
@@ -149,7 +194,7 @@ step_packages() {
             run sudo sed -i '/^#\[multilib\]$/{s/^#//;n;s/^#//}' /etc/pacman.conf
             run sudo pacman -Sy
         else
-            die "wine is needed: enable [multilib] and run this again"
+            die "wine is needed: enable [multilib] in /etc/pacman.conf and run this again"
         fi
     fi
 
@@ -172,6 +217,9 @@ step_realtime() {
     say "real-time scheduling"
     if id -nG | tr ' ' '\n' | grep -qx realtime; then
         note "$USER is in the realtime group"
+    elif ! getent group realtime >/dev/null && ! ((dry)); then
+        # Only realtime-privileges makes the group (the package lists it as optional).
+        note "no realtime group: sudo pacman -S realtime-privileges, then run this again"
     elif ask "add $USER to the realtime group (takes effect at the next login)?"; then
         run sudo gpasswd -a "$USER" realtime
         relogin=1
@@ -277,7 +325,8 @@ step_app() {
             if ((dry)); then
                 note "[dry-run] (cd $(short "$repo/app") && flutter build linux --release)"
             else
-                (cd "$repo/app" && flutter build linux --release)
+                (cd "$repo/app" && flutter build linux --release) ||
+                    die "flutter build linux failed: fix the error above, or pass --app-bundle <folder> or --no-app"
             fi
             bundle=$built
         elif [ -x "$built/openthx" ]; then
@@ -288,7 +337,7 @@ step_app() {
             return 0
         fi
     fi
-    if ! ((dry)) && [ ! -x "$bundle/openthx" ]; then die "$bundle has no openthx binary"; fi
+    if ! ((dry)) && [ ! -x "$bundle/openthx" ]; then die "$bundle has no openthx binary: pass --app-bundle with the folder flutter build linux makes (build/linux/x64/release/bundle), or --no-app"; fi
     if [ -d "$root/app" ] && diff -rq "$bundle" "$root/app" >/dev/null 2>&1; then
         note "up to date: $(short "$root/app")"
     else
@@ -299,12 +348,27 @@ step_app() {
         changed=1
     fi
     put 644 "$repo/packaging/linux/openthx.desktop" "$HOME/.local/share/applications/openthx.desktop"
+    # Icon=openthx in the .desktop file finds this. The cache exists only when
+    # the folder has an index.theme; then it must list the new icon.
+    if cmp -s "$repo/packaging/linux/openthx.png" "$icon"; then
+        note "up to date: $(short "$icon")"
+    else
+        put 644 "$repo/packaging/linux/openthx.png" "$icon"
+        if command -v gtk-update-icon-cache >/dev/null && ! ((dry)); then
+            gtk-update-icon-cache -q "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+        fi
+    fi
 }
 
 step_unit() {
     say "systemd user unit"
-    put_config 644 "$repo/packaging/linux/openthx-engine.service" "$unit"
-    if ((changed)); then run systemctl --user daemon-reload; fi
+    if ((pkg)); then
+        [ -f "$unit" ] || die "$unit missing: $reinstall"
+        note "$unit (from the package)"
+    else
+        put_config 644 "$repo/packaging/linux/openthx-engine.service" "$unit"
+        if ((changed)); then run systemctl --user daemon-reload; fi
+    fi
     if pgrep -x -u "$(id -u)" openthx-engine >/dev/null && ! engine_active; then
         note "an engine started by the app is running: quit it in the app first, or the unit's engine cannot take the control port"
     fi
@@ -330,21 +394,26 @@ rice_check() {
         note "ok: $3 ($(short "$1"))"
     else
         note "missing: $3 in $(short "$1"). Add:"
-        printf '%s\n' "$4" | sed 's/^/       /'
+        # The lines name the tarball's openthx-ctl; the package's is $ctl.
+        printf '%s\n' "$4" | sed "s|~/.local/bin/openthx-ctl|$(short "$ctl")|g; s/^/       /"
         rice_missing=1
     fi
 }
 
 step_rice() {
     say "Hyprland rice"
-    put 755 "$repo/packaging/linux/openthx-ctl" "$HOME/.local/bin/openthx-ctl"
-    put 755 "$repo/packaging/linux/openthx-icon" "$HOME/.local/bin/openthx-icon"
-    # The app's "check setup" button runs this script through this link.
-    if [ "$(readlink "$root/setup.sh" 2>/dev/null)" != "$repo/packaging/linux/setup.sh" ]; then
-        run mkdir -p "$root"
-        run ln -sfn "$repo/packaging/linux/setup.sh" "$root/setup.sh"
+    # The package has openthx-ctl in /usr/bin, and the app finds this script in
+    # /opt/openthx: only the rice entries are left to check.
+    if ((!pkg)); then
+        put 755 "$repo/packaging/linux/openthx-ctl" "$HOME/.local/bin/openthx-ctl"
+        put 755 "$repo/packaging/linux/openthx-icon" "$HOME/.local/bin/openthx-icon"
+        # The app's "check setup" button runs this script through this link.
+        if [ "$(readlink "$root/setup.sh" 2>/dev/null)" != "$repo/packaging/linux/setup.sh" ]; then
+            run mkdir -p "$root"
+            run ln -sfn "$repo/packaging/linux/setup.sh" "$root/setup.sh"
+        fi
+        case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) note "~/.local/bin is not on PATH (Waybar and the bind use the full path)" ;; esac
     fi
-    case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) note "~/.local/bin is not on PATH (Waybar and the bind use the full path)" ;; esac
     rice_seen=0 rice_missing=0
     local waybar=$HOME/.config/waybar/config.jsonc
     [ -e "$waybar" ] || waybar=$HOME/.config/waybar/config
@@ -374,21 +443,18 @@ step_check() {
     say "check"
     if ((dry)); then note "[dry-run] would check the engine on 127.0.0.1:47800"; return 0; fi
     if ! engine_active; then note "engine unit not running (start the app, or: systemctl --user start openthx-engine)"; return 0; fi
-    local i
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        { exec 3<>/dev/tcp/127.0.0.1/47800; } 2>/dev/null && { exec 3<&- 3>&-; break; }
-        sleep 1
-    done
-    if [ "$i" = 10 ]; then
-        note "engine not answering on 127.0.0.1:47800: journalctl --user -u openthx-engine -e"
+    if engine_answers 10; then
+        note "engine answers: $("$ctl" bar | jq -r .tooltip | head -1)"
     else
-        note "engine answers: $("$HOME/.local/bin/openthx-ctl" bar | jq -r .tooltip | head -1)"
+        note "engine not answering on 127.0.0.1:47800: see journalctl --user -u openthx-engine -e, then systemctl --user restart openthx-engine"
+        engine_bad=1
     fi
 }
 
 install_all() {
-    relogin=0 changed=0
+    relogin=0 changed=0 engine_bad=0
     check_system
+    if ((pkg)); then install_package_user; return; fi
     find_sources
     step_packages
     step_realtime
@@ -404,6 +470,27 @@ install_all() {
     [ -d "$backup_dir" ] && note "replaced configs are in $(short "$backup_dir")"
     ((relogin)) && note "log out and in once for the realtime group"
     note "open openTHX from the launcher, or $(short "$root/app/openthx")"
+    if ((engine_bad)); then die "installed, but the engine does not answer (see the check above)"; fi
+}
+
+# The package put the engine, app, unit and openthx-ctl in /opt and /usr,
+# which are root's: what is left is per user (only joining the realtime group
+# uses sudo).
+install_package_user() {
+    say "openthx package in $pkg_dir: per-user steps only, the package owns its files"
+    find_sources
+    step_realtime
+    step_wine
+    step_profiles
+    step_pipewire
+    step_unit
+    step_rice
+    step_check
+    say "done"
+    [ -d "$backup_dir" ] && note "replaced configs are in $(short "$backup_dir")"
+    ((relogin)) && note "log out and in once for the realtime group"
+    note "open openTHX from the launcher, or run openthx"
+    if ((engine_bad)); then die "set up, but the engine does not answer (see the check above)"; fi
 }
 
 # --- check -----------------------------------------------------------------
@@ -415,56 +502,82 @@ item() {
 }
 
 # Reports every requirement and changes nothing; exit 1 when one is missing.
+# Each ✗ line ends with what to do about it.
 check_all() {
     bad=0
-    if ! command -v pacman >/dev/null; then item 0 "arch linux" "pacman not found"; exit 1; fi
-    local miss f ok
+    if ! command -v pacman >/dev/null; then item 0 "arch linux" "pacman not found: this setup is for Arch Linux"; exit 1; fi
+    local miss f ok fix
+    fix="run $(printf '%q' "$setup_cmd")"
 
     if pacman -Q wine >/dev/null 2>&1; then item 1 wine "installed"
-    elif pacman-conf --repo-list | grep -qx multilib; then item 0 wine "not installed"
-    else item 0 wine "not installed; [multilib] is off in /etc/pacman.conf"; fi
+    elif pacman-conf --repo-list | grep -qx multilib; then item 0 wine "not installed: sudo pacman -S wine"
+    else item 0 wine "not installed; [multilib] is off in /etc/pacman.conf: enable it, then sudo pacman -Sy wine"; fi
     miss=$(pkg_missing pipewire wireplumber pipewire-pulse | paste -sd' ')
-    if [ -z "$miss" ]; then item 1 pipewire "pipewire, wireplumber, pipewire-pulse"; else item 0 pipewire "missing: $miss"; fi
-    miss=$(pkg_missing base-devel pkgconf realtime-privileges jq libnotify | paste -sd' ')
-    if [ -z "$miss" ]; then item 1 "other packages" "base-devel, pkgconf, realtime-privileges, jq, libnotify"
-    else item 0 "other packages" "missing: $miss"; fi
+    if [ -z "$miss" ]; then item 1 pipewire "pipewire, wireplumber, pipewire-pulse"; else item 0 pipewire "missing: $miss: sudo pacman -S $miss"; fi
+    # The package needs no build tools and has realtime-privileges as optional
+    # (the realtime group line below covers it).
+    local others=(base-devel pkgconf realtime-privileges jq libnotify)
+    ((pkg)) && others=(jq libnotify)
+    miss=$(pkg_missing "${others[@]}" | paste -sd' ')
+    if [ -z "$miss" ]; then item 1 "other packages" "$(printf '%s, ' "${others[@]}" | sed 's/, $//')"
+    else item 0 "other packages" "missing: $miss: sudo pacman -S $miss"; fi
     if id -nG | tr ' ' '\n' | grep -qx realtime; then item 1 "realtime group" "$USER is in it"
-    else item 0 "realtime group" "$USER is not in it"; fi
+    elif getent group realtime >/dev/null; then item 0 "realtime group" "$USER is not in it: sudo gpasswd -a $USER realtime, then log in again"
+    else item 0 "realtime group" "missing: sudo pacman -S realtime-privileges, sudo gpasswd -a $USER realtime, then log in again"; fi
 
-    if [ ! -f "$prefix/system.reg" ]; then item 0 "wine prefix" "$(short "$prefix") missing"
+    if [ ! -f "$prefix/system.reg" ]; then item 0 "wine prefix" "$(short "$prefix") missing: $fix"
     elif [ "$(sha256sum "$prefix/drive_c/windows/system32/RZTHXHPAPO.dll" 2>/dev/null | cut -d' ' -f1)" != "$dll_sha" ]; then
-        item 0 "wine prefix" "RZTHXHPAPO.dll missing or a different build"
-    elif ! wine_drivers_off; then item 0 "wine prefix" "audio/graphics drivers not off"
+        item 0 "wine prefix" "RZTHXHPAPO.dll missing or a different build: $fix"
+    elif ! wine_drivers_off; then item 0 "wine prefix" "audio/graphics drivers not off: $fix"
     else item 1 "wine prefix" "$(short "$prefix") with RZTHXHPAPO.dll"; fi
 
-    local built=$repo/engine/linux/openthx-engine
-    if [ ! -x "$root/engine/openthx-engine" ]; then item 0 engine "not installed in $(short "$root/engine")"
-    elif [ ! -f "$root/openthx-thxhost.exe" ]; then item 0 engine "openthx-thxhost.exe missing"
-    elif [ -x "$built" ] && newer_than "$built" "${engine_sources[@]}"; then item 0 engine "sources changed since the build"
-    elif [ -x "$built" ] && ! cmp -s "$built" "$root/engine/openthx-engine"; then item 0 engine "installed one differs from the build"
-    else item 1 engine "$(short "$root/engine/openthx-engine")"; fi
+    if ((pkg)); then
+        if [ ! -x "$engine_bin" ] || [ ! -f "$host_bin" ]; then item 0 engine "$(short "$engine_bin") or $(short "$host_bin") missing: $reinstall"
+        else item 1 engine "$(short "$engine_bin")"; fi
+    else
+        local built=$repo/engine/linux/openthx-engine
+        if [ ! -x "$engine_bin" ]; then item 0 engine "not installed in $(short "$root/engine"): $fix"
+        elif [ ! -f "$host_bin" ]; then item 0 engine "$(short "$host_bin") missing: $fix"
+        elif [ -x "$built" ] && newer_than "$built" "${engine_sources[@]}"; then item 0 engine "sources changed since the build: $fix"
+        elif [ -x "$built" ] && ! cmp -s "$built" "$engine_bin"; then item 0 engine "installed one differs from the build: $fix"
+        else item 1 engine "$(short "$engine_bin")"; fi
+    fi
 
     miss=''
     for f in device.pb spatial.pb; do [ -f "$root/profiles/$f" ] || miss+="${miss:+ }$f"; done
-    if [ -z "$miss" ]; then item 1 profiles "device.pb, spatial.pb"; else item 0 profiles "missing: $miss"; fi
+    if [ -z "$miss" ]; then item 1 profiles "$(short "$root/profiles"): device.pb, spatial.pb"
+    else item 0 profiles "missing in $(short "$root/profiles"): $miss: $fix"; fi
 
     ok=1
     for f in client.conf.d pipewire-pulse.conf.d; do
         cmp -s "$repo/engine/linux/conf/openthx-upmix.conf" "$HOME/.config/pipewire/$f/openthx-upmix.conf" || ok=0
     done
-    if ((ok)); then item 1 "pipewire drop-ins" "openthx-upmix.conf"; else item 0 "pipewire drop-ins" "openthx-upmix.conf missing or old"; fi
+    if ((ok)); then item 1 "pipewire drop-ins" "openthx-upmix.conf"; else item 0 "pipewire drop-ins" "openthx-upmix.conf missing or old: $fix"; fi
 
     if ((!no_app)); then
-        if [ -x "$root/app/openthx" ]; then item 1 app "$(short "$root/app")"; else item 0 app "not installed in $(short "$root/app")"; fi
+        local app_fix=$fix icon_fix=$fix
+        ((pkg)) && app_fix=$reinstall icon_fix=$reinstall
+        if [ -x "$app_dir/openthx" ]; then item 1 app "$(short "$app_dir")"; else item 0 app "not installed in $(short "$app_dir"): $app_fix"; fi
+        if [ -f "$icon" ] && { ((pkg)) || cmp -s "$repo/packaging/linux/openthx.png" "$icon"; }; then item 1 icon "$(short "$icon")"
+        else item 0 icon "$(short "$icon") missing or old: $icon_fix"; fi
     fi
 
-    if ! cmp -s "$repo/packaging/linux/openthx-engine.service" "$unit"; then item 0 "systemd unit" "$(short "$unit") missing or old"
-    elif ! user_systemd is-enabled --quiet openthx-engine.service; then item 0 "systemd unit" "not enabled"
+    if ((pkg)) && [ ! -f "$unit" ]; then item 0 "systemd unit" "$unit missing: $reinstall"
+    elif ((!pkg)) && ! cmp -s "$repo/packaging/linux/openthx-engine.service" "$unit"; then item 0 "systemd unit" "$(short "$unit") missing or old: $fix"
+    elif ! user_systemd is-enabled --quiet openthx-engine.service; then item 0 "systemd unit" "not enabled: systemctl --user enable --now openthx-engine.service"
     elif engine_active; then item 1 "systemd unit" "enabled, running"
     else item 1 "systemd unit" "enabled"; fi
 
-    if cmp -s "$repo/packaging/linux/openthx-ctl" "$HOME/.local/bin/openthx-ctl"; then item 1 openthx-ctl "$(short "$HOME/.local/bin/openthx-ctl")"
-    else item 0 openthx-ctl "$(short "$HOME/.local/bin/openthx-ctl") missing or old"; fi
+    # The unit (or the app) may run an engine that does not answer: crashed
+    # host, port taken. A few tries cover an engine that is still starting.
+    if engine_answers 3; then item 1 "engine answers" "127.0.0.1:47800"
+    elif engine_active; then item 0 "engine answers" "unit running but nothing on 127.0.0.1:47800: see journalctl --user -u openthx-engine -e, then systemctl --user restart openthx-engine"
+    else item 0 "engine answers" "no engine running: open the app, or systemctl --user start openthx-engine"; fi
+
+    if ((pkg)); then
+        if [ -x "$ctl" ]; then item 1 openthx-ctl "$ctl"; else item 0 openthx-ctl "$ctl missing: $reinstall"; fi
+    elif cmp -s "$repo/packaging/linux/openthx-ctl" "$ctl"; then item 1 openthx-ctl "$(short "$ctl")"
+    else item 0 openthx-ctl "$(short "$ctl") missing or old: $fix"; fi
 
     # Rice entries, only for the configs this machine has (as step_rice).
     local waybar=$HOME/.config/waybar/config.jsonc mako=$HOME/.config/wallust/templates/mako entry name file pat
@@ -477,7 +590,7 @@ check_all() {
         if grep -q -- "$pat" "$file"; then item 1 "$name" "$(short "$file")"
         else item 0 "$name" "no openthx entry in $(short "$file") (setup prints the lines to add)"; fi
     done
-    if command -v rofi >/dev/null; then item 1 rofi "installed"; else item 0 rofi "not installed (openthx-ctl pick needs it)"; fi
+    if command -v rofi >/dev/null; then item 1 rofi "installed"; else item 0 rofi "not installed (openthx-ctl pick needs it): sudo pacman -S rofi"; fi
     exit $bad
 }
 
@@ -485,9 +598,14 @@ check_all() {
 
 uninstall_all() {
     check_system
+    if ((pkg)); then
+        die "the openthx package owns this install: remove it with sudo pacman -R openthx; your files stay in $(short "$root") and $(short "$prefix") (delete them by hand if you want)"
+    fi
     say "engine and unit"
     if [ -f "$unit" ]; then
-        run systemctl --user disable --now openthx-engine.service || true
+        # run would stop setup here; a unit that is already gone is fine.
+        if ((dry)); then run systemctl --user disable --now openthx-engine.service
+        else systemctl --user disable --now openthx-engine.service || true; fi
         run rm -f "$unit"
         run systemctl --user daemon-reload
     fi
@@ -495,7 +613,7 @@ uninstall_all() {
     say "files"
     local f
     for f in "$root/engine" "$root/app" "$root/openthx-thxhost.exe" "$root/setup.sh" \
-        "$HOME/.local/share/applications/openthx.desktop" "$HOME/.local/bin/openthx-ctl" \
+        "$HOME/.local/share/applications/openthx.desktop" "$icon" "$HOME/.local/bin/openthx-ctl" \
         "$HOME/.config/pipewire/client.conf.d/openthx-upmix.conf" \
         "$HOME/.config/pipewire/pipewire-pulse.conf.d/openthx-upmix.conf"; do
         [ -e "$f" ] && { run rm -rf "$f"; note "removed $(short "$f")"; }
