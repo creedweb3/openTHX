@@ -68,7 +68,10 @@ size_t valid_prefix(const Blob &b) {
         switch (key & 7) {
         case 0: if (!varint(j, v)) return i; break;
         case 1: j += 8; break;
-        case 2: if (!varint(j, v)) return i; j += v; break;
+        case 2:
+            if (!varint(j, v) || v > b.size() - j) return i;  // a length past the end (or one that would wrap)
+            j += v;
+            break;
         case 5: j += 4; break;
         default: return i;
         }

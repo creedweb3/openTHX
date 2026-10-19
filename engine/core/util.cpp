@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 
 #ifdef _WIN32
@@ -99,20 +100,65 @@ std::string json_escape(const std::string &s) {
 std::string safe_name(const std::string &s) {
     if (s.empty() || s == "." || s == ".." || s.size() > 255) return "";
     for (unsigned char c : s)
-        if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':' || c == '=') return "";
+        if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':' || c == '=' || strchr("<>\"|?*", c)) return "";
+    // Windows device names (also with an extension: "NUL.stereo.pb" is NUL).
+    std::string base = s.substr(0, s.find('.'));
+    for (char &c : base) c = (char)tolower((unsigned char)c);
+    static const char *devices[] = {"con", "prn", "aux", "nul"};
+    for (const char *d : devices)
+        if (base == d) return "";
+    if (base.size() == 4 && (base.rfind("com", 0) == 0 || base.rfind("lpt", 0) == 0) && isdigit((unsigned char)base[3])) return "";
     return s;
 }
 
 std::string json_get(const std::string &msg, const std::string &key) {
-    size_t k = msg.find("\"" + key + "\"");
-    if (k == std::string::npos) return "";
-    size_t c = msg.find(':', k);
-    if (c == std::string::npos) return "";
-    size_t v = msg.find_first_not_of(" \t", c + 1);
+    // The key: a quoted "key" followed by a colon (not the same text inside a value).
+    const std::string quoted = "\"" + key + "\"";
+    size_t v = std::string::npos;
+    for (size_t k = msg.find(quoted); k != std::string::npos; k = msg.find(quoted, k + 1)) {
+        size_t c = msg.find_first_not_of(" \t", k + quoted.size());
+        if (c != std::string::npos && msg[c] == ':') {
+            v = msg.find_first_not_of(" \t", c + 1);
+            break;
+        }
+    }
     if (v == std::string::npos) return "";
-    if (msg[v] == '"') {
-        size_t e = msg.find('"', v + 1);
-        return e == std::string::npos ? "" : msg.substr(v + 1, e - v - 1);
+    if (msg[v] == '"') {  // a string, with its escapes undone
+        std::string out;
+        for (size_t i = v + 1; i < msg.size(); i++) {
+            char ch = msg[i];
+            if (ch == '"') return out;
+            if (ch != '\\') {
+                out += ch;
+                continue;
+            }
+            if (++i >= msg.size()) return "";
+            switch (msg[i]) {
+            case 'n': out += '\n'; break;
+            case 't': out += '\t'; break;
+            case 'r': out += '\r'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'u': {
+                if (i + 4 >= msg.size()) return "";
+                unsigned cp = (unsigned)strtoul(msg.substr(i + 1, 4).c_str(), nullptr, 16);
+                i += 4;
+                if (cp < 0x80) {
+                    out += (char)cp;
+                } else if (cp < 0x800) {
+                    out += (char)(0xC0 | cp >> 6);
+                    out += (char)(0x80 | (cp & 0x3F));
+                } else {
+                    out += (char)(0xE0 | cp >> 12);
+                    out += (char)(0x80 | (cp >> 6 & 0x3F));
+                    out += (char)(0x80 | (cp & 0x3F));
+                }
+                break;
+            }
+            default: out += msg[i];  // \" \\ \/
+            }
+        }
+        return "";  // unterminated
     }
     size_t e = msg.find_first_of(",} \t\r\n", v);
     return msg.substr(v, e - v);

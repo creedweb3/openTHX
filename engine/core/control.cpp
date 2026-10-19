@@ -13,9 +13,12 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
+#include <sddl.h>
 constexpr int kSendFlags = 0;
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -32,6 +35,54 @@ inline int closesocket(SOCKET s) { return close(s); }
 #endif
 
 namespace openthx {
+
+namespace {
+
+// Compares in the same time whatever the first difference (no timing hint).
+bool same_secret(const std::string &a, const std::string &b) {
+    if (a.size() != b.size()) return false;
+    unsigned diff = 0;
+    for (size_t i = 0; i < a.size(); i++) diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
+    return diff == 0;
+}
+
+// The token file, readable by this user only. Windows: a fresh file whose
+// access list names only its owner and SYSTEM (a portable install's folder
+// often lets every user read). Elsewhere: created 0600 under a new name,
+// never through a link someone left there, then moved into place.
+bool write_private(const std::string &path, const std::string &data) {
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring w(n > 0 ? n - 1 : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &w[0], n);
+    DeleteFileW(w.c_str());
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, FALSE};
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)(A;;FA;;;SY)", SDDL_REVISION_1,
+                                                              &sa.lpSecurityDescriptor, nullptr))
+        return false;
+    HANDLE f = CreateFileW(w.c_str(), GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    LocalFree(sa.lpSecurityDescriptor);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD wrote = 0;
+    bool ok = WriteFile(f, data.data(), (DWORD)data.size(), &wrote, nullptr) && wrote == data.size();
+    CloseHandle(f);
+    return ok;
+#else
+    std::string tmp = path + ".new";
+    unlink(tmp.c_str());
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) return false;
+    bool ok = write(fd, data.data(), data.size()) == (ssize_t)data.size();
+    close(fd);
+    if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
+        unlink(tmp.c_str());
+        return false;
+    }
+    return true;
+#endif
+}
+
+}  // namespace
 
 std::string status_json(State &st) {
     std::lock_guard<std::mutex> g(st.lock);
@@ -142,15 +193,7 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
             std::lock_guard<std::mutex> g(st.lock);
             path = join(st.profiles_dir, "control.token");
         }
-#ifndef _WIN32
-        unlink(path.c_str());
-        mode_t old = umask(0077);  // created readable by this user only
-#endif
-        if (!write_file(path, Blob(token.begin(), token.end()))) fprintf(stderr, "openthx: cannot write %s\n", path.c_str());
-#ifndef _WIN32
-        umask(old);
-        chmod(path.c_str(), 0600);
-#endif
+        if (!write_private(path, token)) fprintf(stderr, "openthx: cannot write %s\n", path.c_str());
     }
     while (!quit) {
         fd_set rs;
@@ -193,7 +236,7 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                 std::string msg = buf.substr(0, nl);
                 buf.erase(0, nl + 1);
                 if (!authed) {
-                    if (json_get(msg, "cmd") == "auth" && json_get(msg, "token") == token) {
+                    if (json_get(msg, "cmd") == "auth" && same_secret(json_get(msg, "token"), token)) {
                         authed = true;
                         last = 0;  // status at once
                         continue;
@@ -230,7 +273,7 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                             st.next_device = device;
                             // Comm settings hold Vocal Clarity, which THX applies to every stream.
                             st.next_comm = comm.empty() ? st.comm : comm;
-                            std::string name = json_get(msg, "name");
+                            std::string name = safe_name(json_get(msg, "name"));
                             st.next_name = name.empty() ? st.profile : name;
                             st.pending_blobs = !st.next_stream.empty();
                         }
@@ -251,7 +294,11 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                             save_app_modes(st);
                         }
                     } else if (cmd == "set_output") {
-                        st.pending_output = json_get(msg, "name");
+                        // A device name: matched against the devices there are, saved to output.txt.
+                        std::string name = json_get(msg, "name");
+                        bool plain = name.size() <= 255 &&
+                                     std::none_of(name.begin(), name.end(), [](char ch) { return (unsigned char)ch < 0x20 || ch == 0x7f; });
+                        if (plain) st.pending_output = name;
                     } else if (cmd == "import_razer") {
                         st.pending_import = true;
                     } else if (cmd == "test") {

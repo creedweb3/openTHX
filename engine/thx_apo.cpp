@@ -6,11 +6,14 @@
 #include <ksmedia.h>
 #include <propsys.h>
 #include <evntprov.h>
+#include <bcrypt.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 namespace openthx {
 namespace {
@@ -401,7 +404,38 @@ bool ThxApo::load(const wchar_t *dll_path) {
     g_creating = &impl_->service;
     if (!g_mod) {  // load and patch the DLL once; later instances share it
         g_verbose = verbose;
-        g_mod = LoadLibraryW(dll_path);
+        // Only the analysed DLL (as the Linux/macOS engines require): the file
+        // is held open against changes while it is hashed and loaded, so it
+        // cannot be swapped in between. OPENTHX_ANY_DLL=1 skips the check.
+        HANDLE held = CreateFileW(dll_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (!getenv("OPENTHX_ANY_DLL")) {
+            static const uint8_t kDllSha[32] = {0x64, 0xee, 0xbc, 0x3c, 0xe3, 0x2c, 0x59, 0x27, 0x20, 0xdf, 0xe7,
+                                                0x95, 0xf1, 0x30, 0x99, 0xd5, 0x19, 0x1e, 0x64, 0xb4, 0x35, 0xf8,
+                                                0x40, 0x9f, 0x30, 0xcc, 0x26, 0x8e, 0x8b, 0x0e, 0xa8, 0x6c};
+            uint8_t sha[32] = {};
+            if (held != INVALID_HANDLE_VALUE) {
+                BCRYPT_ALG_HANDLE alg = nullptr;
+                BCRYPT_HASH_HANDLE h = nullptr;
+                if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
+                    BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0) {
+                    std::vector<uint8_t> buf(1 << 20);
+                    DWORD got = 0;
+                    while (ReadFile(held, buf.data(), (DWORD)buf.size(), &got, nullptr) && got) BCryptHashData(h, buf.data(), got, 0);
+                    BCryptFinishHash(h, sha, sizeof(sha), 0);
+                }
+                if (h) BCryptDestroyHash(h);
+                if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+            }
+            if (memcmp(sha, kDllSha, 32) != 0) {
+                fprintf(stderr, "openthx: this is not the analysed RZTHXHPAPO.dll (SHA-256 64eebc3c...); "
+                                "OPENTHX_ANY_DLL=1 runs it anyway\n");
+                if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+                return false;
+            }
+        }
+        // Its own imports from its folder or System32, never from PATH or the current folder.
+        g_mod = LoadLibraryExW(dll_path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
         if (!g_mod) {
             fprintf(stderr, "openthx: cannot load THX DLL (error %lu)\n", GetLastError());
             return false;

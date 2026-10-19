@@ -5,7 +5,7 @@ setlocal
 set BIN=%~1
 if "%BIN%"=="" set BIN=%USERPROFILE%\Tools\llvm-mingw\bin
 set CXX="%BIN%\clang++.exe" -O2 -std=c++17 -Wall -Wno-multichar -static
-set LIBS=-lole32 -loleaut32 -luuid -lpropsys -ladvapi32
+set LIBS=-lole32 -loleaut32 -luuid -lpropsys -ladvapi32 -lbcrypt
 cd /d "%~dp0"
 rem The engine: the platform-neutral core plus the Windows backend.
 set CORE=core\engine.cpp core\control.cpp core\settings.cpp core\razer.cpp core\util.cpp

@@ -113,14 +113,19 @@ function Repair($item) {
             Invoke-WebRequest -UseBasicParsing -Uri $vbUrl -OutFile $zip
             Expand-Archive $zip (Join-Path $dir 'pack')
             $setup = Join-Path $dir 'pack\VBCABLE_Setup_x64.exe'
-            # Only VB-Audio's own signed installer gets the admin prompt.
-            $sig = Get-AuthenticodeSignature $setup
-            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'VB-Audio|Vincent Burel') {
-                throw "the downloaded vb-cable installer is not signed by VB-Audio ($($sig.Status)); not installing it"
-            }
-            # -i -h: VB-Audio's silent install. The UAC prompt is the admin step.
-            $p = Start-Process $setup -ArgumentList '-i', '-h' -Verb RunAs -Wait -PassThru
-            if ($p.ExitCode -ne 0) { throw "vb-cable setup failed (exit $($p.ExitCode))" }
+            # Held open read-only from the check to the end of the install, so
+            # the file that was checked is the file that runs elevated.
+            $lock = [IO.File]::Open($setup, 'Open', 'Read', 'Read')
+            try {
+                # Only VB-Audio's own signed installer gets the admin prompt.
+                $sig = Get-AuthenticodeSignature $setup
+                if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN="?(VB-Audio|Vincent Burel)') {
+                    throw "the downloaded vb-cable installer is not signed by VB-Audio ($($sig.Status)); not installing it"
+                }
+                # -i -h: VB-Audio's silent install. The UAC prompt is the admin step.
+                $p = Start-Process $setup -ArgumentList '-i', '-h' -Verb RunAs -Wait -PassThru
+                if ($p.ExitCode -ne 0) { throw "vb-cable setup failed (exit $($p.ExitCode))" }
+            } finally { $lock.Close() }
         }
         'cable71' {
             & (Join-Path $Root 'host\cable_channels.exe') 8 24 | Out-Null

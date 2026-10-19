@@ -114,7 +114,10 @@ bool ThxHost::send(uint16_t type, uint16_t instance, const void *payload, uint32
 bool ThxHost::read_reply() {
     FrameHeader r;
     int32_t status = 0;
-    if (to_host_ < 0 || !read_all(from_host_, &r, sizeof(r)) || r.magic != kMagic || r.len < 4 || !read_all(from_host_, &status, 4))
+    // A reply is at most every app's block (well under 1 MB); anything far
+    // larger is a broken stream, not something to allocate.
+    if (to_host_ < 0 || !read_all(from_host_, &r, sizeof(r)) || r.magic != kMagic || r.len < 4 || r.len > (16u << 20) ||
+        !read_all(from_host_, &status, 4))
         return false;
     reply_.resize(r.len - 4);
     if (!reply_.empty() && !read_all(from_host_, reply_.data(), reply_.size())) return false;

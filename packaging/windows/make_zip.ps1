@@ -28,7 +28,12 @@ foreach ($f in 'engine\openthx-engine.exe', 'thx\RZTHXHPAPO.dll', 'tools\restart
     New-Item -ItemType Directory -Force (Split-Path -Parent (Join-Path $out $f)) | Out-Null
     Copy-Item $src (Join-Path $out $f)
 }
-Copy-Item -Recurse (Join-Path $root 'profiles') (Join-Path $out 'profiles')
+# Only the factory profiles: not this PC's token, headphone name, app list,
+# app logos or own presets (as the Linux and macOS packages).
+$profilesOut = New-Item -ItemType Directory -Force (Join-Path $out 'profiles')
+Get-ChildItem -File (Join-Path $root 'profiles') |
+    Where-Object { $_.Name -in 'device.pb', 'comm.pb', 'spatial.pb', 'games.txt' -or $_.Name -like '*_IMM.pb' -or $_.Name -like '*_COM.pb' } |
+    Copy-Item -Destination $profilesOut
 
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $out -DestinationPath $zip

@@ -67,7 +67,7 @@ class SetupCheck {
   Future<List<SetupItem>> _windows({required bool fix}) async {
     final s = script;
     if (s == null) return const [SetupItem(name: 'check script', ok: false, detail: 'packaging\\windows\\check_setup.ps1 missing')];
-    final r = await Process.run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', s, if (fix) '-Fix']);
+    final r = await Process.run(EngineClient.sysTool('powershell'), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', s, if (fix) '-Fix']);
     final lines = (r.stdout as String).trim().split('\n');
     try {
       final list = (jsonDecode(lines.last) as List).cast<Map<String, dynamic>>();
@@ -82,7 +82,8 @@ class SetupCheck {
           ),
         if (!fix) ..._engineItems(),
       ];
-    } on FormatException {
+    } catch (_) {
+      // Not JSON, or not the expected shape: show what the script said.
       return [SetupItem(name: 'check script', ok: false, detail: '${r.stderr}'.trim().toLowerCase())];
     }
   }
@@ -104,7 +105,7 @@ class SetupCheck {
   Future<List<SetupItem>> _linuxCheck() async {
     final s = script;
     if (s == null) return const [SetupItem(name: 'setup.sh', ok: false, detail: 'not found: run packaging/linux/setup.sh from the repo once')];
-    final r = await Process.run('bash', [s, '--check']);
+    final r = await Process.run(EngineClient.sysTool('bash'), [s, '--check']);
     return [
       for (final line in (r.stdout as String).split('\n'))
         if (line.startsWith('✓ ') || line.startsWith('✗ '))

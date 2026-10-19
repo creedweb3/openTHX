@@ -17,7 +17,7 @@ class Pb {
       final (key, afterKey) = _varint(bytes, i);
       if (afterKey < 0) break;
       final tag = key >> 3, wire = key & 7;
-      if (tag == 0) break;
+      if (tag <= 0 || tag >= 1 << 29) break; // protobuf tags are 1..2^29-1
       i = afterKey;
       switch (wire) {
         case 0:
@@ -60,9 +60,10 @@ class Pb {
   Uint8List toBytes() {
     final out = BytesBuilder();
     void varint(int v) {
-      while (v >= 0x80) {
+      // Unsigned: a 64-bit value read back as a negative int is written as it came.
+      while ((v & ~0x7F) != 0) {
         out.addByte((v & 0x7F) | 0x80);
-        v >>= 7;
+        v = v >>> 7;
       }
       out.addByte(v);
     }
@@ -112,7 +113,8 @@ class Pb {
 
   bool? boolean(int tag) {
     final f = _first(tag);
-    return f == null ? null : (f.value as int) != 0;
+    if (f == null || f.wire != 0) return null;
+    return (f.value as int) != 0;
   }
 
   void setBool(int tag, bool v) => _put(PbField(tag, 0, v ? 1 : 0));

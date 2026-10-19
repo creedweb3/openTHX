@@ -18,6 +18,7 @@
 #include <intrin.h>
 #include <xmmintrin.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -58,8 +59,11 @@ bool write_all(const void *p, DWORD n) {
 
 struct Instance {
     ThxApo apo;
-    int channels = 0, frames = 0;
+    // Written by START on the setup thread, read by PROCESS_BATCH on the main one.
+    std::atomic<int> channels{0}, frames{0};
 };
+
+constexpr uint32_t kMaxFrame = 16u << 20;  // a batch of every app's block is well under 1 MB
 
 std::wstring dll_path = L"C:\\Windows\\System32\\RZTHXHPAPO.dll";
 bool verbose = false;
@@ -164,6 +168,7 @@ int32_t handle(const FrameHeader &h, const std::vector<uint8_t> &in, std::vector
         uint32_t a[2];
         if (!inst || in.size() < sizeof(a)) return 1;
         memcpy(a, in.data(), sizeof(a));
+        if (a[0] < 1 || a[0] > 8 || a[1] < 1 || a[1] > 4096) return 1;  // THX's channel and block limits
         DWORD t0 = GetTickCount();
         if (!inst->apo.start((int)a[0], (int)a[1])) return 2;
         inst->channels = (int)a[0];
@@ -189,8 +194,9 @@ int32_t handle(const FrameHeader &h, const std::vector<uint8_t> &in, std::vector
             memcpy(&id, p, 4);
             p += 4;
             Instance *x = find((uint16_t)id);
-            if (!x || !x->frames) return 1;
-            size_t in_bytes = (size_t)x->frames * x->channels * sizeof(float), out_bytes = (size_t)x->frames * 2 * sizeof(float);
+            int frames = x ? x->frames.load() : 0, channels = x ? x->channels.load() : 0;  // channels is set before frames
+            if (!frames) return 1;
+            size_t in_bytes = (size_t)frames * channels * sizeof(float), out_bytes = (size_t)frames * 2 * sizeof(float);
             if ((size_t)(end - p) < in_bytes) return 1;
             size_t at = out.size();
             out.resize(at + 4 + out_bytes);
@@ -264,6 +270,7 @@ int main() {
     FrameHeader h;
     std::vector<uint8_t> in, out;
     while (read_all(&h, sizeof(h)) && h.magic == kMagic) {
+        if (h.len > kMaxFrame) break;  // no real request is near this: a broken stream
         in.resize(h.len);
         if (h.len && !read_all(in.data(), h.len)) break;
         if (h.type != HELLO && h.type != PROCESS_BATCH) {

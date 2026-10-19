@@ -43,8 +43,10 @@ engine() {
 
 # jq helpers: display name and short mode label, as in the app.
 jq_defs='
+# Apps name themselves; waybar and notifications read Pango markup, so & < > are escaped.
 def display: (if .game != "" then .game elif .title != "" then .title else .name end)
-           | ascii_downcase | sub("\\.exe$"; "");
+           | ascii_downcase | sub("\\.exe$"; "")
+           | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
 def short: {"IMM": "env", "COM": "comp"}[.] // .;
 def playing: .app_name as $n | .apps as $a
            | ([$a[] | select(.active and .name == $n)] + [$a[] | select(.active)])[0];'

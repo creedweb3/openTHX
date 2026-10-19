@@ -193,24 +193,13 @@ step_blackhole() {
 
 # Homebrew's wine-stable cask is disabled (Gatekeeper, 2026-09); Gcenx's
 # macOS_Wine_builds ship a notarised "Wine Devel.app" (x86_64).
+# The version openTHX was tested with, and its SHA-256, fixed here: a newer
+# or changed download is never installed unseen. To move to another
+# version, change both lines (the hash is the release asset's "digest").
+wine_version=11.18
+wine_sha=aa0ea4c82e636ae7bca2076387cb0a5affa26509ad13f119ecd0d62bd7ba6f82
 wine_release() {
-    # Prints "<url> <sha256 or ->" for the latest wine-devel-*-osx64.tar.xz.
-    # The SHA-256 is the asset's "digest" from the GitHub API (python3 reads
-    # the JSON; without it only the URL is found and the hash gets recorded).
-    local json url sha=-
-    json=$(curl -fsSL https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases/latest) || return 1
-    url=$(printf '%s' "$json" | grep -o 'https://[^"]*wine-devel-[^"]*-osx64\.tar\.xz' | head -1)
-    [ -n "$url" ] || return 1
-    if command -v python3 >/dev/null; then
-        sha=$(printf '%s' "$json" | python3 -c '
-import json, sys
-name = sys.argv[1]
-for a in json.load(sys.stdin).get("assets", []):
-    if a.get("name") == name and str(a.get("digest", "")).startswith("sha256:"):
-        print(a["digest"][len("sha256:"):])
-' "$(basename "$url")" 2>/dev/null) || sha=''
-    fi
-    printf '%s %s\n' "$url" "${sha:--}"
+    printf '%s %s\n' "https://github.com/Gcenx/macOS_Wine_builds/releases/download/$wine_version/wine-devel-$wine_version-osx64.tar.xz" "$wine_sha"
 }
 
 step_wine() {
@@ -221,26 +210,18 @@ step_wine() {
     fi
     local url='' want='' tmp tar got app
     read -r url want < <(wine_release) || true
-    if [ -z "$url" ]; then
-        ((dry)) || die "could not find the latest wine-devel-*-osx64.tar.xz at github.com/Gcenx/macOS_Wine_builds"
-        note "could not query the latest release (api.github.com); would download it"
-        return 0
-    fi
-    note "latest: $url"
+    note "Wine $wine_version: $url"
     if ((dry)); then
-        note "[dry-run] download, verify SHA-256 (${want:--}), extract, move to $wine_app, clear quarantine"
+        note "[dry-run] download, verify SHA-256 ($want), extract, move to $wine_app, clear quarantine"
         return 0
     fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/openthx-wine.XXXXXX")
     tar=$tmp/$(basename "$url")
-    curl -fL --progress-bar -o "$tar" "$url"
+    curl -fL --proto '=https' --progress-bar -o "$tar" "$url"
     got=$(sha256 "$tar")
-    if [ "${want:--}" != - ]; then
-        [ "$got" = "$want" ] || die "$(basename "$tar"): SHA-256 $got does not match the release's $want"
-        note "SHA-256 matches the release"
-    else
-        note "the release publishes no SHA-256; recorded $got in $(short "$wine_sha_file")"
-    fi
+    # Quarantine is cleared below only because the file is exactly the pinned one.
+    [ "$got" = "$want" ] || { rm -rf "$tmp"; die "$(basename "$tar"): SHA-256 $got is not the pinned $want; not installing it"; }
+    note "SHA-256 matches the pinned Wine $wine_version"
     mkdir -p "$support"
     printf '%s  %s\n' "$got" "$(basename "$tar")" >"$wine_sha_file"
     tar xf "$tar" -C "$tmp"
@@ -292,6 +273,11 @@ step_profiles() {
 }
 
 agent_plist() {
+    # Paths go into XML: & < > escaped (a folder name may hold them).
+    x() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+    # Local copies, escaped (the right-hand side still reads the global value).
+    local agent_label="$(x "$agent_label")" engine="$(x "$engine")" profiles="$(x "$profiles")"
+    local prefix="$(x "$prefix")" wine_bin="$(x "$wine_bin")" log_dir="$(x "$log_dir")"
     cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

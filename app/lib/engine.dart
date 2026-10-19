@@ -39,7 +39,7 @@ class EngineStatus {
         input: j['input'] as String? ?? '',
         output: j['output'] as String? ?? '',
         defaultOutput: j['default_output'] as String? ?? '',
-        profiles: (j['profiles'] as List?)?.cast<String>() ?? const [],
+        profiles: (j['profiles'] as List?)?.whereType<String>().toList() ?? const [],
         inPeak: (j['in_peak'] as num?)?.toDouble() ?? 0,
         outPeak: (j['out_peak'] as num?)?.toDouble() ?? 0,
         gain: (j['gain'] as num?)?.toDouble() ?? 0,
@@ -51,12 +51,13 @@ class EngineStatus {
         appVolume: (j['app_volume'] as num?)?.toDouble() ?? 1,
         appName: j['app_name'] as String? ?? '',
         apps: [
-          for (final a in (j['apps'] as List? ?? const []).cast<Map<String, dynamic>>())
+          for (final a in (j['apps'] as List? ?? const []).whereType<Map<String, dynamic>>())
+            if (a['name'] is String)
             AppMode(
               name: a['name'] as String,
               mode: a['mode'] as String? ?? 'spatial',
               game: a['game'] as String? ?? '',
-              modes: (a['modes'] as List? ?? const []).cast<String>(),
+              modes: (a['modes'] as List? ?? const []).whereType<String>().toList(),
               title: a['title'] as String? ?? '',
               active: a['active'] as bool? ?? false,
               peak: (a['peak'] as num?)?.toDouble() ?? 0,
@@ -65,7 +66,7 @@ class EngineStatus {
         settingsVersion: j['settings_version'] as int? ?? 0,
         testChannel: j['test_channel'] as int? ?? -1,
         cableChannels: j['cable_channels'] as int? ?? 0,
-        outputs: (j['outputs'] as List?)?.cast<String>() ?? const [],
+        outputs: (j['outputs'] as List?)?.whereType<String>().toList() ?? const [],
       );
 
   final String profile;
@@ -144,6 +145,7 @@ enum EngineConnection { starting, connected, failed }
 /// starts the engine if it is not already running.
 class EngineClient extends ChangeNotifier {
   static const port = 47800;
+  static const _maxLine = 1 << 20;
 
   EngineStatus status = const EngineStatus();
   EngineConnection connection = EngineConnection.starting;
@@ -172,7 +174,16 @@ class EngineClient extends ChangeNotifier {
       connection = EngineConnection.connected;
       error = null;
       notifyListeners();
-      s.cast<List<int>>().transform(const Utf8Decoder(allowMalformed: true)).transform(const LineSplitter()).listen(
+      // A line longer than any real message (the engine's are a few KB) ends
+      // the connection instead of growing in memory.
+      var unterminated = 0;
+      s.cast<List<int>>().where((chunk) {
+        final nl = chunk.lastIndexOf(10);
+        unterminated = nl < 0 ? unterminated + chunk.length : chunk.length - nl - 1;
+        if (unterminated <= _maxLine) return true;
+        s.destroy();
+        return false;
+      }).transform(const Utf8Decoder(allowMalformed: true)).transform(const LineSplitter()).listen(
         (line) {
           final Map<String, dynamic> msg;
           try {
@@ -185,7 +196,11 @@ class EngineClient extends ChangeNotifier {
               _gotStatus = true;
               _dropsWithoutStatus = 0;
               final previous = status;
-              status = EngineStatus.fromJson(msg);
+              try {
+                status = EngineStatus.fromJson(msg);
+              } catch (_) {
+                return; // a field of the wrong type: keep the last good status
+              }
               if (status.profile != previous.profile || status.settingsVersion != previous.settingsVersion) settingsVersion++;
               notifyListeners();
             case 'settings':
@@ -228,8 +243,8 @@ class EngineClient extends ChangeNotifier {
     // makes every new one stop; clear the way, then start afresh.
     try {
       await (Platform.isWindows
-          ? Process.run('taskkill', ['/IM', 'openthx-engine.exe', '/F'])
-          : Process.run('pkill', ['-x', 'openthx-engine']));
+          ? Process.run(sysTool('taskkill'), ['/IM', 'openthx-engine.exe', '/F'])
+          : Process.run(sysTool('pkill'), ['-x', 'openthx-engine']));
     } on ProcessException {
       // no such tool: the launch below still tries
     }
@@ -283,12 +298,12 @@ class EngineClient extends ChangeNotifier {
       return;
     }
     if (Platform.isLinux && await startsWithWindows()) {
-      final r = await Process.run('systemctl', ['--user', 'start', systemdUnit]);
+      final r = await Process.run(sysTool('systemctl'), ['--user', 'start', systemdUnit]);
       if (r.exitCode != 0) error = 'systemctl could not start $systemdUnit: ${r.stderr}'.trim();
       return;
     }
     if (Platform.isMacOS && await startsWithWindows()) {
-      final r = await Process.run('launchctl', ['start', launchAgent]);
+      final r = await Process.run(sysTool('launchctl'), ['start', launchAgent]);
       if (r.exitCode != 0) error = 'launchctl could not start $launchAgent: ${r.stderr}'.trim();
       return;
     }
@@ -329,18 +344,40 @@ class EngineClient extends ChangeNotifier {
   static String? _findRoot() {
     final env = Platform.environment['OPENTHX_ROOT'];
     if (env != null) return env;
-    var dir = File(Platform.resolvedExecutable).parent;
-    // A build tree's openthx.app is deeper (app/build/macos/Build/Products/<mode>/).
+    final exe = Platform.resolvedExecutable;
+    final sep = Platform.pathSeparator;
+    var dir = File(exe).parent;
+    // Only the install layouts: the app's own folder (Windows), its parent
+    // (Linux: root/app/openthx; macOS: the bundle's Contents/Resources), or
+    // the repo root of a build tree (root/app/build/...). Never any other
+    // folder further up, where someone could plant an engine.
     for (var i = 0; i < (Platform.isMacOS ? 10 : 8); i++) {
-      if (_enginePath(dir.path) != null) return dir.path;
-      // openTHX.app/Contents/MacOS/openthx -> openTHX.app/Contents/Resources.
-      if (Platform.isMacOS && _enginePath('${dir.path}/Resources') != null) return '${dir.path}/Resources';
+      final buildTree = exe.startsWith('${dir.path}${sep}app${sep}build$sep');
+      if (i <= 1 || buildTree) {
+        if (_enginePath(dir.path) != null) return dir.path;
+        // openTHX.app/Contents/MacOS/openthx -> openTHX.app/Contents/Resources.
+        if (Platform.isMacOS && _enginePath('${dir.path}/Resources') != null) return '${dir.path}/Resources';
+      }
       dir = dir.parent;
     }
     // Linux install folder (docs/LINUX_PORT.md section 4).
     final home = Platform.environment['HOME'];
     if (Platform.isLinux && home != null && _enginePath('$home/.local/opt/openthx') != null) return '$home/.local/opt/openthx';
     return null;
+  }
+
+  /// A system tool by its absolute path, never looked up through PATH or this
+  /// app's folder (Windows searches the app's folder first, so a file planted
+  /// there would run instead, even elevated).
+  static String sysTool(String name) {
+    if (Platform.isWindows) {
+      final sys = '${Platform.environment['SystemRoot'] ?? r'C:\Windows'}\\System32';
+      return name == 'powershell' ? '$sys\\WindowsPowerShell\\v1.0\\powershell.exe' : '$sys\\$name.exe';
+    }
+    for (final d in ['/usr/bin', '/bin', '/usr/sbin', '/sbin']) {
+      if (File('$d/$name').existsSync()) return '$d/$name';
+    }
+    return name;
   }
 
   /// The engine executable under [root], or null. On Linux a build tree has
@@ -391,8 +428,11 @@ class EngineClient extends ChangeNotifier {
       // no /Applications: Wine must then be on PATH already
     }
     dirs.addAll(['/opt/homebrew/bin', '/usr/local/bin']);
-    final current = Platform.environment['PATH'] ?? '/usr/bin:/bin';
-    return [...dirs.where((d) => !current.split(':').contains(d)), current].join(':');
+    // The system's own folders first, so nothing in a user-writable folder
+    // can stand in for a system tool; Wine's folders only add `wine` itself.
+    const system = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+    final current = (Platform.environment['PATH'] ?? '').split(':').where((d) => d.isNotEmpty && !system.contains(d));
+    return {...system, ...dirs, ...current}.join(':');
   }
 
   void _send(Map<String, Object> msg) => _socket?.write('${jsonEncode(msg)}\n');
@@ -407,11 +447,16 @@ class EngineClient extends ChangeNotifier {
     final pending = _settings!;
     _send({'cmd': 'get_settings'});
     final msg = await pending.future.timeout(const Duration(seconds: 3));
-    return (
-      base64Decode(msg['stream'] as String),
-      base64Decode(msg['device'] as String),
-      base64Decode(msg['comm'] as String? ?? ''),
-    );
+    try {
+      return (
+        base64Decode(msg['stream'] as String),
+        base64Decode(msg['device'] as String),
+        base64Decode(msg['comm'] as String? ?? ''),
+      );
+    } catch (_) {
+      // Malformed reply: handled as no reply (the caller retries).
+      throw TimeoutException('malformed settings reply');
+    }
   }
 
   /// Apply edited settings (EQ, effects, calibration).
@@ -453,10 +498,10 @@ class EngineClient extends ChangeNotifier {
           "${full ? '; Restart-Service -Name Audiosrv -Force' : ''}";
       final utf16 = Uint16List.fromList(script.codeUnits);
       final encoded = base64.encode(utf16.buffer.asUint8List());
-      final result = await Process.run('powershell', [
+      final result = await Process.run(sysTool('powershell'), [
         '-NoProfile',
         '-Command',
-        "\$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList "
+        "\$p = Start-Process '${sysTool('powershell')}' -Verb RunAs -Wait -PassThru -ArgumentList "
             "'-NoProfile -EncodedCommand $encoded'; exit \$p.ExitCode",
       ]);
       if (result.exitCode != 0) return 'Restart was cancelled or failed (exit code ${result.exitCode}).';
@@ -486,14 +531,14 @@ class EngineClient extends ChangeNotifier {
     if (Platform.isMacOS) return File(_launchAgentPlist).existsSync();
     if (Platform.isLinux) {
       try {
-        final r = await Process.run('systemctl', ['--user', 'is-enabled', systemdUnit]);
+        final r = await Process.run(sysTool('systemctl'), ['--user', 'is-enabled', systemdUnit]);
         return r.exitCode == 0;
       } on ProcessException {
         return false;
       }
     }
     if (!Platform.isWindows) return false;
-    final r = await Process.run('reg', ['query', _runKey, '/v', 'openTHX']);
+    final r = await Process.run(sysTool('reg'), ['query', _runKey, '/v', 'openTHX']);
     return r.exitCode == 0;
   }
 
@@ -511,9 +556,9 @@ class EngineClient extends ChangeNotifier {
       if (on) {
         final engine = '$root\\engine\\openthx-engine.exe';
         final command = '"$engine" --profiles "$root\\profiles"';
-        await Process.run('reg', ['add', _runKey, '/v', 'openTHX', '/t', 'REG_SZ', '/d', command, '/f']);
+        await Process.run(sysTool('reg'), ['add', _runKey, '/v', 'openTHX', '/t', 'REG_SZ', '/d', command, '/f']);
       } else {
-        await Process.run('reg', ['delete', _runKey, '/v', 'openTHX', '/f']);
+        await Process.run(sysTool('reg'), ['delete', _runKey, '/v', 'openTHX', '/f']);
       }
     }
   }
@@ -524,10 +569,13 @@ class EngineClient extends ChangeNotifier {
   /// is left alone (setStartWithWindows tells it whom it belongs to).
   Future<void> _setSystemdUnit(String root, bool on) async {
     if (!on) {
-      await Process.run('systemctl', ['--user', 'disable', systemdUnit]);
+      await Process.run(sysTool('systemctl'), ['--user', 'disable', systemdUnit]);
       return;
     }
     final wine = _wineEnvironment();
+    // Unit-file values: no line breaks (a new directive), quotes and
+    // backslashes escaped, % doubled (systemd's specifiers).
+    String v(String s) => s.replaceAll(RegExp(r'[\r\n]'), '').replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%');
     final dir = Directory('${Platform.environment['HOME']}/.config/systemd/user')..createSync(recursive: true);
     File('${dir.path}/$systemdUnit').writeAsStringSync('''
 [Unit]
@@ -536,17 +584,17 @@ After=pipewire.service pipewire-pulse.service wireplumber.service
 Wants=pipewire.service
 
 [Service]
-WorkingDirectory=$root
-Environment="WINEPREFIX=${wine['WINEPREFIX']}" "WINEDEBUG=${wine['WINEDEBUG']}"
-ExecStart="${_engineExe(root)}" --profiles "$root/profiles"
+WorkingDirectory=${v(root)}
+Environment="WINEPREFIX=${v(wine['WINEPREFIX']!)}" "WINEDEBUG=${v(wine['WINEDEBUG']!)}"
+ExecStart="${v(_engineExe(root))}" --profiles "${v('$root/profiles')}"
 Restart=on-failure
 RestartSec=2
 
 [Install]
 WantedBy=default.target
 ''');
-    await Process.run('systemctl', ['--user', 'daemon-reload']);
-    await Process.run('systemctl', ['--user', 'enable', systemdUnit]);
+    await Process.run(sysTool('systemctl'), ['--user', 'daemon-reload']);
+    await Process.run(sysTool('systemctl'), ['--user', 'enable', systemdUnit]);
   }
 
   /// Writes ~/Library/LaunchAgents/com.openthx.engine.plist for this install
@@ -556,7 +604,7 @@ WantedBy=default.target
   Future<void> _setLaunchAgent(String root, bool on) async {
     final plist = File(_launchAgentPlist);
     if (!on) {
-      await Process.run('launchctl', ['unload', '-w', plist.path]);
+      await Process.run(sysTool('launchctl'), ['unload', '-w', plist.path]);
       if (plist.existsSync()) plist.deleteSync();
       return;
     }
@@ -599,8 +647,8 @@ WantedBy=default.target
 </dict>
 </plist>
 ''');
-    await Process.run('launchctl', ['unload', plist.path]); // an older copy, if loaded
-    await Process.run('launchctl', ['load', '-w', plist.path]);
+    await Process.run(sysTool('launchctl'), ['unload', plist.path]); // an older copy, if loaded
+    await Process.run(sysTool('launchctl'), ['load', '-w', plist.path]);
   }
 
   /// Set VB-Cable to 7.1 (8 channels, 24-bit, 7.1 speakers) with

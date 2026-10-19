@@ -51,9 +51,18 @@ Filename: "{app}\openthx.exe"; Parameters: "--check-setup"; Flags: postinstall n
 [UninstallRun]
 ; The engine has no --quit flag: stop this install's app and engine before the
 ; files go (only processes running from {app}; a portable copy elsewhere stays).
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-Process openthx, openthx-engine -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "KillOpenThx"
+; System32's PowerShell by full path; the folder is quoted for PowerShell
+; (an apostrophe in it doubled) and compared as text, not as a wildcard.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-Process openthx, openthx-engine -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith('{code:AppForPowerShell}\', 'OrdinalIgnoreCase') } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "KillOpenThx"
 
 [Code]
+// {app} inside a single-quoted PowerShell string: ' becomes ''.
+function AppForPowerShell(Param: String): String;
+begin
+  Result := ExpandConstant('{app}');
+  StringChangeEx(Result, '''', '''''', True);
+end;
+
 // Uninstall keeps profiles\ (settings, EQ, calibration) unless the user says
 // otherwise. Silent uninstalls keep them.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

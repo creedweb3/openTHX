@@ -58,7 +58,7 @@ std::string mode_title(const State &st, const std::string &app, const std::strin
 }
 
 void add_known_app(State &st, const std::string &app) {
-    if (!app.empty() && std::find(st.known_apps.begin(), st.known_apps.end(), app) == st.known_apps.end()) {
+    if (!safe_name(app).empty() && std::find(st.known_apps.begin(), st.known_apps.end(), app) == st.known_apps.end()) {
         st.known_apps.push_back(app);
         std::sort(st.known_apps.begin(), st.known_apps.end(), less_nocase);
     }
@@ -92,6 +92,7 @@ bool import_razer(State &st, RazerSource &razer) {
     std::map<std::string, Blob> blobs;
     std::map<std::string, int> votes;
     for (auto &app : razer.apps()) {
+        if (safe_name(app).empty()) continue;  // used in file names below: never a path
         Blob b = razer.blob("Apps", app);
         if (b.empty()) continue;
         blobs[app] = b;
