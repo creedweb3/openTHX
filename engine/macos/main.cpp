@@ -183,11 +183,19 @@ int main(int argc, char **argv) {
                 def = st.default_output;
                 outs = st.outputs;
             }
+            // --sink same: one device for both. The system output changed (the
+            // sound menu, headphones plugged in or out): play there too.
+            if (picked.empty() && audio.same_device() && !def.empty() && def != current &&
+                std::find(outs.begin(), outs.end(), def) != outs.end()) {
+                fprintf(stderr, "openthx: the system output is now %s: following it\n", def.c_str());
+                picked = def;
+            }
             if (!picked.empty()) {
                 preferred = picked;
                 write_file(join(profiles_dir, "output.txt"), Blob(picked.begin(), picked.end()));
                 std::string now = find_output(outs, picked);
-                if (!now.empty() && now != current) audio.switch_output(now);
+                if (!now.empty() && now != current && audio.switch_output(now) && audio.same_device())
+                    audio.update_state(st);  // the system output is ours again: the apps' pipes stay open
             } else if (now_ms() - last_device_check > 500) {
                 last_device_check = now_ms();
                 std::string want = find_output(outs, preferred);

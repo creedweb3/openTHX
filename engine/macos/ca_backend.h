@@ -56,6 +56,7 @@ public:
     bool start(const std::string &out, const std::string &sink, Capture capture, int rate = 0);
     void stop();
     bool switch_output(const std::string &name);  // play to another device (name or part of it)
+    bool same_device() const { return same_device_; }  // --sink same: the system output is the headphones
 
     // AudioBackend.
     std::unique_ptr<ThxBackend> make_thx() override;
@@ -103,6 +104,7 @@ private:
     bool make_tap(pid_t pid, AudioObjectID process, CaTap &t);
     void drop_tap(CaTap &t);
     bool open_mix_capture(CaTap &t);
+    void move_taps();
 
     ThxHost &host_;
     std::string profiles_dir_;

@@ -263,7 +263,7 @@ int main(int argc, char **argv) {
                 logged_glitches = glitch;
                 fprintf(stderr, "openthx: %u underruns, %u glitches so far\n", under, glitch);
             }
-            std::string picked, current, def;
+            std::string picked, current, def, mode;
             std::vector<std::string> outs;
             {
                 std::lock_guard<std::mutex> g(st.lock);
@@ -271,6 +271,17 @@ int main(int argc, char **argv) {
                 current = st.output_name;
                 def = st.default_output;
                 outs = st.outputs;
+                mode = st.mode;
+            }
+            // One device for both: the default output was changed to a real
+            // device (the sound menu, headphones plugged in): openTHX plays
+            // there, and the default goes back to openTHX so apps stay on it.
+            if (picked.empty() && mode == "other" && !def.empty() && std::find(outs.begin(), outs.end(), def) != outs.end()) {
+                fprintf(stderr, "openthx: the default output is now %s: playing there through openTHX\n", def.c_str());
+                picked = def;
+                audio.set_output(false);
+                std::lock_guard<std::mutex> g(st.lock);
+                st.mode = st.bypass ? "bypass" : "openthx";  // the apps' pipes stay open meanwhile
             }
             if (!picked.empty()) {  // set_output from the app: play there now, and next time
                 preferred = picked;

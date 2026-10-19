@@ -118,6 +118,12 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
     addr.sin_family = AF_INET;
     addr.sin_port = htons((unsigned short)port);
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+#ifndef _WIN32
+    // A restart right after the last engine stopped: its old connections
+    // still hold the port (TIME_WAIT). A second listener is still refused.
+    int one = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
     if (bind(srv, (sockaddr *)&addr, sizeof(addr)) || listen(srv, 1)) {
         fprintf(stderr, "openthx: control port %d is taken: another openTHX engine is running; stopping this one\n", port);
         quit = true;

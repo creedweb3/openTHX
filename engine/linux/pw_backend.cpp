@@ -735,7 +735,7 @@ void PwAudio::update_state(State &st) {
             for (float x : h.volumes) hp_gain += x / h.volumes.size();
     }
     for (auto &[id, n] : nodes_)
-        if (n->name == default_sink_) def = n->desc;
+        if (n->name == default_sink_) def = label(*n);  // as in `outputs`
     bool on_openthx = default_sink_ == kSinkName;
     pw_thread_loop_unlock(loop_);
     std::lock_guard<std::mutex> g(st.lock);

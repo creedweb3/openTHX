@@ -97,6 +97,7 @@ std::vector<CaDevice> CaAudio::devices(bool output) const {
     for (AudioDeviceID id : ids) {
         CaDevice d;
         if (!device_info(id, d)) continue;
+        if (d.uid.rfind("openthx-agg-", 0) == 0) continue;  // our own tap aggregates: private, but this process sees them
         if (output ? d.out_channels > 0 : d.in_channels > 0) out.push_back(d);
     }
     return out;
@@ -282,7 +283,9 @@ bool CaAudio::switch_output(const std::string &name) {
             if (d.id == hp_.id) return true;
             close_output();
             out.pop(nullptr, out.size());
-            return open_output(d.id, 0);
+            if (!open_output(d.id, 0)) return false;
+            if (same_device_) move_taps();
+            return true;
         }
     return false;
 }
@@ -470,6 +473,30 @@ void CaAudio::drop_tap(CaTap &t) {
         if (@available(macOS 14.2, *)) AudioHardwareDestroyProcessTap(t.tap_object);
     }
     t.aggregate = t.tap_object = 0;
+}
+
+// --sink same, after the headphones changed: the new ones become the system
+// output, and every app's tap moves there. The pipes keep their Tap, so the
+// apps go on playing through THX without starting again.
+void CaAudio::move_taps() {
+    std::lock_guard<std::mutex> g(lock_);
+    sink_ = hp_;
+    AudioObjectPropertyAddress a = {kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 frames = kBlock;
+    AudioObjectSetPropertyData(sink_.id, &a, 0, nullptr, sizeof(frames), &frames);
+    set_output(false);
+    if (capture != Capture::tap) return;
+    for (auto &[pid, t] : taps_) {
+        drop_tap(t);
+        t.tap->next = UINT64_MAX;  // a new device clock: the grid starts again at the next sound
+        AudioObjectPropertyAddress pa = {kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyScopeGlobal,
+                                         kAudioObjectPropertyElementMain};
+        pid_t p = (pid_t)pid;
+        AudioObjectID obj = 0;
+        UInt32 size = sizeof(obj);
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &pa, sizeof(p), &p, &size, &obj) != noErr || !obj || !make_tap(p, obj, t))
+            fprintf(stderr, "openthx: the tap of pid %d did not move to %s\n", p, sink_.name.c_str());
+    }
 }
 
 std::unique_ptr<ThxBackend> CaAudio::make_thx() { return std::make_unique<ThxRemote>(host_); }

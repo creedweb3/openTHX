@@ -817,6 +817,10 @@ class _AudioPageState extends State<AudioPage> {
           'bypass' when Platform.isLinux => "default output: openthx. spatial off, as razer's spatial off.",
           'openthx' when Platform.isLinux => 'default output: openthx. apps go through openthx.',
           _ when Platform.isLinux => 'default output is "${st.defaultOutput}", so openthx is not processing. pick one above.',
+          // macOS: openTHX taps the apps on the system output itself.
+          'bypass' when Platform.isMacOS => "system output: ${st.defaultOutput}. spatial off, as razer's spatial off.",
+          'openthx' when Platform.isMacOS => 'system output: ${st.defaultOutput}. apps go through openthx.',
+          _ when Platform.isMacOS => 'system output is "${st.defaultOutput}", so openthx is not processing. pick one above.',
           'thx' => 'windows output: speakers (thx spatial). apps go through real thx.',
           'bypass' => "windows output: cable input. spatial off, as razer's spatial off.",
           'openthx' => 'windows output: cable input. apps go through openthx.',
