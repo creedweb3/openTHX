@@ -4,7 +4,7 @@ name: macos-app
 on:
   push:
     branches: [macos]
-    paths: [app/**, .github/workflows/macos-app.yml]
+    paths: [app/**, engine/**, packaging/macos/**, .github/workflows/macos-app.yml]
   workflow_dispatch:
 jobs:
   app:
@@ -44,3 +44,24 @@ jobs:
         with:
           name: openthx-macos-${{ matrix.arch }}
           path: app/build/macos/Build/Products/Release/openthx-macos.zip
+      # The installable .dmg (packaging/macos/make_dmg.sh): the app with this
+      # arch's engine, the THX DLL and the Wine host (built on Windows,
+      # engine/build.cmd; kept in the private kit-mac release). Private
+      # artifact: it holds the THX DLL.
+      - name: Engine
+        run: |
+          chmod +x engine/macos/build.sh
+          engine/macos/build.sh 2>&1 | grep -v "warning:" | tail -3
+      - name: Wine host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download kit-mac --repo ${{ github.repository }} --pattern openthx-thxhost.exe --dir engine
+      - name: dmg
+        run: |
+          chmod +x packaging/macos/make_dmg.sh
+          packaging/macos/make_dmg.sh
+          mv dist/openTHX-macos.dmg dist/openTHX-macos-${{ matrix.arch }}.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openTHX-macos-${{ matrix.arch }}-dmg
+          path: dist/openTHX-macos-${{ matrix.arch }}.dmg

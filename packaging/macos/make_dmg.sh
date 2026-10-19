@@ -46,10 +46,14 @@ for f in engine/macos/openthx-engine engine/openthx-thxhost.exe thx/RZTHXHPAPO.d
     cp "$repo/$f" "$res/$f"
 done
 chmod 755 "$res/engine/macos/openthx-engine" "$res/packaging/macos/setup.sh"
-# The repo's profiles without this PC's state: the control token, the icon
-# cache and the per-app modes (setup.sh copies them to ~/Library/Application
-# Support/openthx/profiles on the first run).
-rsync -a --exclude control.token --exclude icons/ --exclude 'apps/*.pb' "$repo/profiles/" "$res/profiles/"
+# Only the factory profiles (setup.sh copies them to ~/Library/Application
+# Support/openthx/profiles on the first run): not this PC's token, headphone
+# name, app list, logos or presets, as the Windows zip.
+mkdir -p "$res/profiles"
+for f in "$repo"/profiles/device.pb "$repo"/profiles/comm.pb "$repo"/profiles/spatial.pb "$repo"/profiles/games.txt \
+    "$repo"/profiles/*_IMM.pb "$repo"/profiles/*_COM.pb; do
+    [ -f "$f" ] && cp "$f" "$res/profiles/"
+done
 # Ad-hoc signature ("-"): the engine first (a Mach-O under Resources is not
 # nested code for --deep), then the bundle, keeping its entitlements (not
 # sandboxed). Without it the app's seal no longer matches its Resources.
