@@ -108,6 +108,7 @@ private:
     std::string profiles_dir_;
     std::mutex lock_;
     CaDevice sink_{}, hp_{};
+    bool same_device_ = false;  // --sink same: the headphones are the capture device, taps mute the originals
     AudioUnit unit_ = nullptr;
     int wake_write_ = -1;
     std::map<uint32_t, CaTap> taps_;  // by pid (mix: pid 1)

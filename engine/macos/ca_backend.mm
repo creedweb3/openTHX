@@ -113,19 +113,26 @@ bool CaAudio::start(const std::string &out, const std::string &sink, Capture cap
     scratch_.assign((size_t)4096 * kChannels, 0.0f);
 
     auto outs = devices(true);
-    // The virtual device apps play into: "openTHX" (our own plug-in, later),
-    // else BlackHole 16ch, else what --sink names.
-    for (auto &d : outs)
-        if (sink_.id == 0 && (sink.empty() ? (contains_nocase(d.name, "openthx") || contains_nocase(d.name, "blackhole 16"))
-                                            : (contains_nocase(d.name, sink) || contains_nocase(d.uid, sink))))
-            sink_ = d;
-    if (sink_.id == 0) {
-        fprintf(stderr, "openthx: no virtual output device: install BlackHole 16ch (brew install --cask blackhole-16ch)\n");
-        return false;
-    }
-    if (sink_.out_channels < kChannels) {
-        fprintf(stderr, "openthx: %s has %d channels; openTHX needs %d\n", sink_.name.c_str(), sink_.out_channels, kChannels);
-        return false;
+    // The device apps play into. "--sink same": the headphones themselves;
+    // each app's stream is tapped there and muted at the device, so only
+    // the processed mix is heard (no virtual device needed; stereo apps
+    // only, since a tap carries the device's channel count). Otherwise a
+    // virtual device: "openTHX" (our own plug-in, later), else BlackHole
+    // 16ch, else what --sink names.
+    same_device_ = sink == "same";
+    if (!same_device_) {
+        for (auto &d : outs)
+            if (sink_.id == 0 && (sink.empty() ? (contains_nocase(d.name, "openthx") || contains_nocase(d.name, "blackhole 16"))
+                                                : (contains_nocase(d.name, sink) || contains_nocase(d.uid, sink))))
+                sink_ = d;
+        if (sink_.id == 0) {
+            fprintf(stderr, "openthx: no virtual output device: install BlackHole 16ch (brew install --cask blackhole-16ch), or --sink same\n");
+            return false;
+        }
+        if (sink_.out_channels < kChannels) {
+            fprintf(stderr, "openthx: %s has %d channels; openTHX needs %d\n", sink_.name.c_str(), sink_.out_channels, kChannels);
+            return false;
+        }
     }
     // The headphones: as asked, else the default output, else the first
     // real output device (not the virtual one, not another BlackHole).
@@ -142,11 +149,12 @@ bool CaAudio::start(const std::string &out, const std::string &sink, Capture cap
     if (pick.empty()) pick = fallback_output(names, out, def_name);
     if (!out.empty() && pick != out) fprintf(stderr, "openthx: output '%s' not found; playing to %s\n", out.c_str(), pick.c_str());
     for (auto &d : outs)
-        if (d.name == pick) hp_ = d;
+        if (d.name == pick && d.out_channels >= 2) hp_ = d;
     if (hp_.id == 0) {
         fprintf(stderr, "openthx: no output device for the headphones\n");
         return false;
     }
+    if (same_device_) sink_ = hp_;
     {   // 480-frame IO buffers on both devices: one 10 ms block per cycle
         AudioObjectPropertyAddress a = {kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
         UInt32 frames = kBlock * 4;  // the virtual device: 40 ms per cycle, slack for the capture side
@@ -185,8 +193,11 @@ void CaAudio::stop() {
 
 void CaAudio::set_output(bool thx) {
     if (thx || !sink_.id) return;  // no real THX on macOS
-    AudioDeviceID id = sink_.id;
-    AudioObjectSetPropertyData(kAudioObjectSystemObject, &kDefaultOutput, 0, nullptr, sizeof(id), &id);
+    AudioDeviceID id = sink_.id, now = 0;
+    OSStatus s = AudioObjectSetPropertyData(kAudioObjectSystemObject, &kDefaultOutput, 0, nullptr, sizeof(id), &id);
+    get_prop(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, now);
+    if (s != noErr || now != id)
+        fprintf(stderr, "openthx: the default output did not become %s (status %d, default is device %u)\n", sink_.name.c_str(), (int)s, (unsigned)now);
 }
 
 // ---------------------------------------------------------------- output
@@ -374,7 +385,7 @@ bool CaAudio::make_tap(pid_t pid, AudioObjectID process, CaTap &t) {
             NSString *uid = [NSString stringWithUTF8String:sink_.uid.c_str()];
             CATapDescription *desc = [[CATapDescription alloc] initWithProcesses:@[ @(process) ] andDeviceUID:uid withStream:0];
             desc.name = [NSString stringWithFormat:@"openthx-%d", pid];
-            desc.muteBehavior = CATapUnmuted;
+            desc.muteBehavior = same_device_ ? CATapMutedWhenTapped : CATapUnmuted;  // same device: only the mix is heard
             desc.privateTap = YES;
             if (AudioHardwareCreateProcessTap(desc, &t.tap_object) != noErr) {
                 fprintf(stderr, "openthx: no process tap for pid %d (audio capture permission?)\n", pid);
