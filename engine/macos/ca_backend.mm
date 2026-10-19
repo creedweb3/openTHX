@@ -298,13 +298,16 @@ void CaAudio::render(float *dst, uint32_t n) {
     size_t want = (size_t)n * 2, have = out.size();
     if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
     if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
-    if (!primed_ && have >= want + (size_t)out_block * 2 * 4) {  // four blocks ahead (40 ms) before playing
+    if (!primed_ && have >= want + (size_t)out_block * 2 * prime_blocks_) {  // enough ahead before playing
         primed_ = true;
-        if (short_at_ && frames_ - short_at_ < (uint64_t)out_rate / 5) underruns.fetch_add(1, std::memory_order_relaxed);
+        if (short_at_ && frames_ - short_at_ < (uint64_t)out_rate / 5) {  // the worker was late: more slack from now on
+            underruns.fetch_add(1, std::memory_order_relaxed);
+            prime_blocks_ = std::min(16, prime_blocks_ * 2);
+        }
         short_at_ = 0;
     }
-    if (primed_ && have > want + (size_t)out_block * 2 * 20) {  // > 200 ms queued: the clocks parted
-        out.pop(nullptr, have - want - (size_t)out_block * 2 * 4);
+    if (primed_ && have > want + (size_t)out_block * 2 * (prime_blocks_ * 5)) {  // far more queued than needed: the clocks parted
+        out.pop(nullptr, have - want - (size_t)out_block * 2 * prime_blocks_);
         glitches.fetch_add(1, std::memory_order_relaxed);
     }
     size_t got = primed_ ? out.pop(dst, want) : 0;
