@@ -122,14 +122,15 @@ bool CaAudio::start(const std::string &out, const std::string &sink, Capture cap
     same_device_ = sink == "same";
     if (!same_device_) {
         for (auto &d : outs)
-            if (sink_.id == 0 && (sink.empty() ? (contains_nocase(d.name, "openthx") || contains_nocase(d.name, "blackhole 16"))
-                                                : (contains_nocase(d.name, sink) || contains_nocase(d.uid, sink))))
+            if (sink_.id == 0 && (sink.empty() ? contains_nocase(d.name, "openthx") : (contains_nocase(d.name, sink) || contains_nocase(d.uid, sink))))
                 sink_ = d;
-        if (sink_.id == 0) {
-            fprintf(stderr, "openthx: no virtual output device: install BlackHole 16ch (brew install --cask blackhole-16ch), or --sink same\n");
+        if (sink_.id == 0 && sink.empty()) {
+            same_device_ = true;  // no openTHX virtual device: the headphones themselves (BlackHole only when asked for)
+        } else if (sink_.id == 0) {
+            fprintf(stderr, "openthx: no output device named like '%s'\n", sink.c_str());
             return false;
         }
-        if (sink_.out_channels < kChannels) {
+        if (!same_device_ && sink_.out_channels < kChannels) {
             fprintf(stderr, "openthx: %s has %d channels; openTHX needs %d\n", sink_.name.c_str(), sink_.out_channels, kChannels);
             return false;
         }
@@ -141,13 +142,17 @@ bool CaAudio::start(const std::string &out, const std::string &sink, Capture cap
     std::vector<std::string> names;
     std::string def_name;
     for (auto &d : outs) {
-        if (d.id == sink_.id) continue;
+        if (!same_device_ && d.id == sink_.id) continue;
         names.push_back(d.name);
         if (d.id == def) def_name = d.name;
     }
     std::string pick = find_output(names, out);
     if (pick.empty()) pick = fallback_output(names, out, def_name);
-    if (!out.empty() && pick != out) fprintf(stderr, "openthx: output '%s' not found; playing to %s\n", out.c_str(), pick.c_str());
+    if (!out.empty() && pick != out) {
+        fprintf(stderr, "openthx: output '%s' not found; playing to %s. Outputs:", out.c_str(), pick.c_str());
+        for (auto &d : outs) fprintf(stderr, " [%s: %d ch, %.0f Hz]", d.name.c_str(), d.out_channels, d.rate);
+        fprintf(stderr, "\n");
+    }
     for (auto &d : outs)
         if (d.name == pick && d.out_channels >= 2) hp_ = d;
     if (hp_.id == 0) {
@@ -269,7 +274,7 @@ bool CaAudio::switch_output(const std::string &name) {
     auto outs = devices(true);
     std::vector<std::string> names;
     for (auto &d : outs)
-        if (d.id != sink_.id) names.push_back(d.name);
+        if (same_device_ || d.id != sink_.id) names.push_back(d.name);
     std::string pick = find_output(names, name);
     if (pick.empty()) return false;
     for (auto &d : outs)
@@ -552,7 +557,7 @@ void CaAudio::update_state(State &st) {
     AudioDeviceID def = 0;
     get_prop(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, def);
     for (auto &d : outs) {
-        if (d.id != sink_.id) names.push_back(d.name);
+        if (same_device_ || d.id != sink_.id) names.push_back(d.name);
         if (d.id == def) def_name = d.name;
     }
     // The headphones' own volume (scalar 0..1) and mute.
