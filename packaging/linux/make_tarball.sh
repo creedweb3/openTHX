@@ -37,7 +37,10 @@ mkdir -p "$t/app"
 cp -a "$bundle/." "$t/app/"
 # Profiles without the control token, app icons and per-app modes (made on the machine).
 mkdir -p "$t/profiles"
-(cd profiles && find . -mindepth 1 -maxdepth 1 ! -name control.token ! -name icons ! -name apps -print0 | xargs -0 cp -a -t "$t/profiles")
+# Only the factory profiles: not this PC's token, headphone name, app list,
+# logos or presets (as the Windows zip and the macOS dmg).
+(cd profiles && find . -maxdepth 1 -type f \( -name device.pb -o -name comm.pb -o -name spatial.pb -o -name games.txt \
+    -o -name '*_IMM.pb' -o -name '*_COM.pb' \) -print0 | xargs -0 cp -a -t "$t/profiles")
 mkdir -p "$t/profiles/apps"
 for f in setup.sh import_windows.sh openthx-ctl openthx-icon; do install -Dm755 "packaging/linux/$f" "$t/packaging/linux/$f"; done
 for f in openthx-engine.service openthx.desktop openthx.png; do install -Dm644 "packaging/linux/$f" "$t/packaging/linux/$f"; done
