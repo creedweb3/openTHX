@@ -475,8 +475,6 @@ void PwAudio::on_node_props(Node &n, const spa_pod *param) {
         float sum = 0;
         for (float x : n.volumes) sum += x;
         gain_.store(n.mute ? 0.0f : sum / n.volumes.size());
-        sink_mute_.store(n.mute);
-        sink_level_.store(sum / n.volumes.size());
     }
 }
 

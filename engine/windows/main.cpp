@@ -12,10 +12,10 @@
 // Profiles are Settings protobufs in --profiles: device.pb and comm.pb hold the
 // device-wide and voice-chat settings, every other *.pb is an app profile.
 //
-// Volume, as RZTHXService does it: the engine plays full-level audio, and a
-// change of the --volume playback device's slider (the cable apps play into)
-// is passed on to the headphones' own volume; in between the headphones keep
-// whatever is set on them. In compare mode real THX drives the headphones.
+// Volume: three sliders, each on its own: the app's own, the --volume playback
+// device's (the cable apps play into: openTHX's volume, applied to the mix in
+// the engine), and the headphones' own, which the engine sets only when its
+// volume bar is moved.
 //
 // Compare mode (Windows only): the unprocessed input is sent to the real THX
 // Spatial endpoint instead, so the user can switch between openTHX and THX.
@@ -904,10 +904,8 @@ int main(int argc, char **argv) {
     std::string preferred = out_name;
     auto hp = std::make_unique<Output>();
     std::vector<float> ear_in(kBlock), ear_out;
-    // The cable's slider as last seen (-1: not yet): a change is passed on to
-    // the headphones once, then they are left alone.
-    float cable_level = -1.0f;
-    BOOL cable_mute = -1;
+    std::vector<float> scaled;  // the mix at openTHX's volume
+    float cable_gain = 1.0f;    // openTHX's volume as applied to the last block
     std::string failed;  // a device that would not open; tried again after 3 s
     ULONGLONG failed_at = 0;
     // Open `name`, then close the device playing now, so the gap is only the
@@ -982,7 +980,7 @@ int main(int argc, char **argv) {
             if (target == "device" && hp->volume) {
                 hp->volume->SetMasterVolumeLevelScalar(v, nullptr);
                 if (v > 0) hp->volume->SetMute(FALSE, nullptr);
-            } else if (target == "openthx" && volume) {  // passed on to the headphones as any change of it
+            } else if (target == "openthx" && volume) {
                 volume->SetMasterVolumeLevelScalar(v, nullptr);
                 if (v > 0) volume->SetMute(FALSE, nullptr);
             } else if (target.rfind("app:", 0) == 0) {
@@ -1117,30 +1115,32 @@ int main(int argc, char **argv) {
         eng.speaker_test();
         eng.mix([&](const std::vector<float> &mixed) {
             if (!hp->ren.client) return;  // no device to play to right now
-            // Volume, as Razer's service does it (measured: THX Spatial set to
-            // 30% sets the headphones to 30% within a moment): the mix plays at
-            // full level, and when the cable's slider (openTHX's: the volume
-            // keys and the sound flyout move it) changes, the headphones' own
-            // volume is set to the same. In between the headphones keep any
-            // volume set on them directly, as with real THX.
-            if (volume && hp->volume && (eng.mode == "openthx" || eng.mode == "bypass")) {
-                float level = 0.0f;
+            // openTHX's own volume: the cable's slider (the default device, so
+            // the volume keys and the sound flyout move it), applied to the mix
+            // at its dB value. The headphones keep their own slider: app x
+            // openTHX x headphones, each set on its own (as on Linux and macOS).
+            float target = 1.0f;
+            if (volume) {
+                float db = 0.0f;
                 BOOL mute = FALSE;
-                volume->GetMasterVolumeLevelScalar(&level);
+                volume->GetMasterVolumeLevel(&db);
                 volume->GetMute(&mute);
-                if (cable_level < 0.0f) {  // first look: nothing has changed yet
-                    cable_level = level;
-                    cable_mute = mute;
-                } else if (fabsf(level - cable_level) > 0.001f || mute != cable_mute) {
-                    if (fabsf(level - cable_level) > 0.001f) hp->volume->SetMasterVolumeLevelScalar(level, nullptr);
-                    if (mute != cable_mute) hp->volume->SetMute(mute, nullptr);
-                    cable_level = level;
-                    cable_mute = mute;
-                }
+                target = mute ? 0.0f : powf(10.0f, db / 20.0f);
                 std::lock_guard<std::mutex> g(st.lock);
-                st.gain = mute ? 0.0f : level;
+                st.gain = target;
             }
-            const std::vector<float> &out = mixed;
+            const std::vector<float> *o = &mixed;
+            if (target != 1.0f || cable_gain != 1.0f) {  // ramped across the block: no zipper noise when it moves
+                scaled.resize(mixed.size());
+                for (int f = 0; f < kBlock; f++) {
+                    float g = cable_gain + (target - cable_gain) * (f + 1) / kBlock;
+                    scaled[f * 2] = mixed[f * 2] * g;
+                    scaled[f * 2 + 1] = mixed[f * 2 + 1] * g;
+                }
+                cable_gain = target;
+                o = &scaled;
+            }
+            const std::vector<float> &out = *o;
             Stream &ren = hp->ren;
             if (ren.rate == kRate) {
                 ren.fifo.insert(ren.fifo.end(), out.begin(), out.end());
