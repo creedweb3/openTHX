@@ -313,13 +313,16 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                         float v = std::min(std::max((float)atof(json_get(msg, "value").c_str()), 0.0f), 1.0f);
                         if (!std::isfinite(v)) v = 0;
                         float gain = st.cubic_volumes ? v * v * v : v;
-                        if (target == "device") {
+                        bool playing = std::find(st.active_apps.begin(), st.active_apps.end(), app) != st.active_apps.end();
+                        if (st.volume_requests.size() >= 64) {
+                            // the platform main drains them every 50 ms: a client flooding them is ignored
+                        } else if (target == "device") {
                             st.hp_volume = v;
                             st.volume_requests.push_back({target, gain});
                         } else if (target == "openthx") {
                             st.out_volume = v;
                             st.volume_requests.push_back({target, gain});
-                        } else if (target == "app" && !app.empty()) {
+                        } else if (target == "app" && !app.empty() && playing) {
                             st.app_volumes[app] = v;
                             st.volume_requests.push_back({"app:" + app, gain});
                         }

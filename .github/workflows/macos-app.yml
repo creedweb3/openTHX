@@ -6,6 +6,9 @@ on:
     branches: [macos]
     paths: [app/**, engine/**, packaging/macos/**, .github/workflows/macos-app.yml]
   workflow_dispatch:
+permissions:
+  contents: read
+
 jobs:
   app:
     strategy:
@@ -55,7 +58,11 @@ jobs:
       - name: Wine host
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download kit-mac --repo ${{ github.repository }} --pattern openthx-thxhost.exe --dir engine
+        # Pinned: the release asset can be replaced, the hash here cannot
+        # without a commit (update it when the host is rebuilt).
+        run: |
+          gh release download kit-mac --repo ${{ github.repository }} --pattern openthx-thxhost.exe --dir engine
+          echo "23d0500488368631d03d961dbf7c9a9c481738c82de29e3f0e0e0ed36990b8af  engine/openthx-thxhost.exe" | shasum -a 256 -c
       - name: dmg
         run: |
           chmod +x packaging/macos/make_dmg.sh

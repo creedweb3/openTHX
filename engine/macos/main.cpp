@@ -222,7 +222,7 @@ int main(int argc, char **argv) {
                 // engines) does with its volume: the mix plays at full level,
                 // and a change is passed on to the headphones' own volume.
                 if (target == "device" || target == "openthx") audio.set_hp_volume(v);
-                else if (target.rfind("app:", 0) == 0) app_volumes[target.substr(4)] = v;
+                else if (target.rfind("app:", 0) == 0 && app_volumes.size() < 256) app_volumes[target.substr(4)] = v;
             }
             follow_rate();
             eng.on_output_mode();

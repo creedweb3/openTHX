@@ -271,7 +271,12 @@ step_wine() {
     fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/openthx-wine.XXXXXX")
     tar=$tmp/$(basename "$url")
-    curl -fL --proto '=https' --progress-bar -o "$tar" "$url" || { rm -rf "$tmp"; die "the Wine download failed: check the internet connection and run setup again"; }
+    if [ -f "$root/wine/$(basename "$url")" ]; then  # the dmg carries it (make_dmg.sh): no download
+        note "from the app: $(basename "$url")"
+        cp "$root/wine/$(basename "$url")" "$tar" || { rm -rf "$tmp"; die "cannot copy Wine out of the app (disk full?): free space and run setup again"; }
+    else
+        curl -fL --proto '=https' --progress-bar -o "$tar" "$url" || { rm -rf "$tmp"; die "the Wine download failed: check the internet connection and run setup again"; }
+    fi
     got=$(sha256 "$tar")
     # Quarantine is cleared below only because the file is exactly the pinned one.
     [ "$got" = "$want" ] || { rm -rf "$tmp"; die "$(basename "$tar"): SHA-256 $got is not the pinned $want; not installing it"; }

@@ -166,7 +166,7 @@ private:
             std::vector<char *> argv = {(char *)"wpctl"};
             for (auto &a : args) argv.push_back((char *)a.c_str());
             argv.push_back(nullptr);
-            execvp("wpctl", argv.data());
+            execv("/usr/bin/wpctl", argv.data());  // not PATH: nothing planted earlier on it runs
             _exit(127);
         }
         if (child > 0) {
@@ -387,7 +387,7 @@ int main(int argc, char **argv) {
                     sink_mute = mute;
                 } else if (level >= 0 && (fabsf(level - sink_level) > 0.001f || mute != sink_mute)) {
                     for (uint32_t node : audio.volume_nodes("device"))
-                        volume_setter.set(node, cbrtf(level), mute != sink_mute ? (mute ? 1 : 0) : -1);
+                        volume_setter.set(node, std::isfinite(level) ? std::min(cbrtf(level), 1.0f) : 1.0f, mute != sink_mute ? (mute ? 1 : 0) : -1);
                     sink_level = level;
                     sink_mute = mute;
                 }

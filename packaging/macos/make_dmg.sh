@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds dist/openTHX-macos.dmg: the Flutter app (flutter build macos --release)
-# with the engine, the Wine host, the THX DLL, the profiles and setup.sh
+# with the engine, the Wine host, the THX DLL, the profiles, the pinned Wine
+# (wine/, installed by setup.sh without a download) and setup.sh
 # copied into openTHX.app/Contents/Resources, in the same layout as the repo
 # (engine/macos/openthx-engine, engine/openthx-thxhost.exe, thx/, profiles/,
 # packaging/macos/setup.sh), so setup.sh and the engine find each other there.
@@ -46,6 +47,20 @@ for f in engine/macos/openthx-engine engine/openthx-thxhost.exe thx/RZTHXHPAPO.d
     cp "$repo/$f" "$res/$f"
 done
 chmod 755 "$res/engine/macos/openthx-engine" "$res/packaging/macos/setup.sh"
+# The pinned Wine (setup.sh's version and SHA-256), so setup installs it
+# without a download. Fetched once into dist/cache.
+wine_version=$(sed -n 's/^wine_version=//p' "$repo/packaging/macos/setup.sh")
+wine_sha=$(sed -n 's/^wine_sha=//p' "$repo/packaging/macos/setup.sh")
+[[ $wine_version =~ ^[0-9.]+$ && $wine_sha =~ ^[0-9a-f]{64}$ ]] || die "cannot read the pinned Wine from setup.sh"
+wine_tar=wine-devel-$wine_version-osx64.tar.xz
+mkdir -p "$dist/cache"
+if [ "$(shasum -a 256 "$dist/cache/$wine_tar" 2>/dev/null | cut -d' ' -f1)" != "$wine_sha" ]; then
+    curl -fL --proto '=https' -o "$dist/cache/$wine_tar" \
+        "https://github.com/Gcenx/macOS_Wine_builds/releases/download/$wine_version/$wine_tar" || die "the Wine download failed"
+    [ "$(shasum -a 256 "$dist/cache/$wine_tar" | cut -d' ' -f1)" = "$wine_sha" ] || die "$wine_tar is not the pinned Wine (SHA-256)"
+fi
+mkdir -p "$res/wine"
+cp "$dist/cache/$wine_tar" "$res/wine/"
 # Only the factory profiles (setup.sh copies them to ~/Library/Application
 # Support/openthx/profiles on the first run): not this PC's token, headphone
 # name, app list, logos or presets, as the Windows zip.
