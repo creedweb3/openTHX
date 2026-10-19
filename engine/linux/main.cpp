@@ -36,10 +36,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -114,6 +118,68 @@ static void save_app_icon(const AppSession &a, const std::string &profiles_dir) 
         }
     }).detach();
 }
+
+// Volumes the engine sets (the volume bars, and openTHX's volume passed on
+// to the headphones): wpctl sets a node's volume as the sound settings do (a
+// device's route, a stream's channels), on the cubic scale they show. One
+// worker, the newest value per node, so a dragged bar ends where it was let go.
+class VolumeSetter {
+public:
+    // mute: 1 mute, 0 unmute, -1 leave it.
+    void set(uint32_t node, float shown, int mute) {
+        {
+            std::lock_guard<std::mutex> g(lock_);
+            want_[node] = {shown, mute};
+        }
+        wake_.notify_one();
+    }
+    ~VolumeSetter() {
+        {
+            std::lock_guard<std::mutex> g(lock_);
+            stop_ = true;
+        }
+        wake_.notify_one();
+        worker_.join();
+    }
+
+private:
+    void run() {
+        for (;;) {
+            std::map<uint32_t, std::pair<float, int>> todo;
+            {
+                std::unique_lock<std::mutex> g(lock_);
+                wake_.wait(g, [&] { return stop_ || !want_.empty(); });
+                if (stop_) return;
+                todo.swap(want_);
+            }
+            for (auto &[node, want] : todo) {
+                char vol[16];
+                snprintf(vol, sizeof(vol), "%.4f", want.first);
+                wpctl({"set-volume", std::to_string(node), vol});
+                if (want.second >= 0) wpctl({"set-mute", std::to_string(node), want.second ? "1" : "0"});
+            }
+        }
+    }
+    static void wpctl(const std::vector<std::string> &args) {
+        pid_t child = fork();
+        if (child == 0) {
+            std::vector<char *> argv = {(char *)"wpctl"};
+            for (auto &a : args) argv.push_back((char *)a.c_str());
+            argv.push_back(nullptr);
+            execvp("wpctl", argv.data());
+            _exit(127);
+        }
+        if (child > 0) {
+            int status = 0;
+            waitpid(child, &status, 0);
+        }
+    }
+    std::mutex lock_;
+    std::condition_variable wake_;
+    std::map<uint32_t, std::pair<float, int>> want_;
+    bool stop_ = false;
+    std::thread worker_{[this] { run(); }};
+};
 
 int main(int argc, char **argv) {
     std::string profiles_dir = "profiles", profile = kRazerDevice, out_name, razer_dir;
@@ -202,6 +268,9 @@ int main(int argc, char **argv) {
     // back when they return.
     std::string preferred = out_name;
     uint64_t last_device_check = 0;
+    VolumeSetter volume_setter;
+    float sink_level = -1.0f;  // openTHX's sink volume as last seen (-1: not yet)
+    bool sink_mute = false;
     audio.update_state(st);
     fprintf(stderr, "openthx: apps on %s -> THX -> %s, control on 127.0.0.1:%d. Type 'quit' to stop.\n", st.input_name.c_str(),
             st.output_name.c_str(), port);
@@ -298,6 +367,31 @@ int main(int argc, char **argv) {
                     if (!other.empty()) audio.switch_output(other);
                 }
             }
+            std::vector<std::pair<std::string, float>> volumes;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                volumes.swap(st.volume_requests);
+            }
+            for (auto &[target, gain] : volumes)
+                for (uint32_t node : audio.volume_nodes(target)) volume_setter.set(node, cbrtf(gain), gain > 0 ? 0 : -1);
+            // Volume, as Razer's service (and the Windows engine) does it: the
+            // mix plays at full level, and a change of openTHX's sink volume
+            // (the system volume: the volume keys and the sound menu move it)
+            // is passed on to the headphones' own volume once. In between the
+            // headphones keep whatever is set on them.
+            if (mode == "openthx" || mode == "bypass") {
+                float level = audio.sink_level();
+                bool mute = audio.sink_mute();
+                if (level >= 0 && sink_level < 0) {  // first look: nothing has changed yet
+                    sink_level = level;
+                    sink_mute = mute;
+                } else if (level >= 0 && (fabsf(level - sink_level) > 0.001f || mute != sink_mute)) {
+                    for (uint32_t node : audio.volume_nodes("device"))
+                        volume_setter.set(node, cbrtf(level), mute != sink_mute ? (mute ? 1 : 0) : -1);
+                    sink_level = level;
+                    sink_mute = mute;
+                }
+            }
             follow_rate();
             eng.on_output_mode();
             eng.handle_import();
@@ -334,25 +428,8 @@ int main(int argc, char **argv) {
                 }
                 o = &resampled;
             }
-            const std::vector<float> &out = *o;
-            // openTHX's sink volume (the system volume) applies to the mix;
-            // the headphones keep their own, as on Windows. Ramped across the
-            // block, so moving it makes no zipper noise.
-            static float applied = 1.0f;
-            float g = audio.gain();
-            if (g == 1.0f && applied == 1.0f) {
-                if (!audio.out.push(out.data(), out.size())) audio.glitches++;
-                return;
-            }
-            std::vector<float> v(out);
-            const size_t frames = v.size() / 2;
-            for (size_t f = 0; f < frames; f++) {
-                float k = applied + (g - applied) * (f + 1) / frames;
-                v[f * 2] *= k;
-                v[f * 2 + 1] *= k;
-            }
-            applied = g;
-            if (!audio.out.push(v.data(), v.size())) audio.glitches++;
+            // Full level: openTHX's volume is passed on to the headphones.
+            if (!audio.out.push(o->data(), o->size())) audio.glitches++;
         });
         if (stats_every <= 0) continue;
         if (woken) busy.push_back(now_us() - t0);

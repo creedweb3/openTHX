@@ -475,6 +475,8 @@ void PwAudio::on_node_props(Node &n, const spa_pod *param) {
         float sum = 0;
         for (float x : n.volumes) sum += x;
         gain_.store(n.mute ? 0.0f : sum / n.volumes.size());
+        sink_mute_.store(n.mute);
+        sink_level_.store(sum / n.volumes.size());
     }
 }
 
@@ -751,8 +753,22 @@ void PwAudio::update_state(State &st) {
     st.cable_channels = kChannels;
     st.thx_available = false;
     st.gain = gain_.load();
+    st.out_volume = cbrtf(st.gain);
+    st.cubic_volumes = true;
     st.underruns = underruns.load();
     st.glitches = glitches.load();
+}
+
+std::vector<uint32_t> PwAudio::volume_nodes(const std::string &target) {
+    std::vector<uint32_t> ids;
+    pw_thread_loop_lock(loop_);
+    if (target == "device" && hp_node_) ids.push_back(hp_node_);
+    if (target == "openthx" && sink_node_) ids.push_back(sink_node_);
+    if (target.rfind("app:", 0) == 0)
+        for (auto &[id, n] : nodes_)
+            if (n->media_class == "Stream/Output/Audio" && app_exe(*n) == target.substr(4)) ids.push_back(id);
+    pw_thread_loop_unlock(loop_);
+    return ids;
 }
 
 int PwAudio::acquire_rt(int priority) {

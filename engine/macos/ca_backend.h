@@ -68,6 +68,7 @@ public:
     std::vector<AppSession> apps();
     void close_tap(const std::shared_ptr<Tap> &t);
     void update_state(State &st);
+    void set_hp_volume(float v);  // the headphones' own volume (0..1), as the sound menu sets it
     float gain() const { return 1.0f; }  // the virtual device has no volume of its own
     int acquire_rt(int priority);         // time-constraint policy for the calling thread; 0 when done
 

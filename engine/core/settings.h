@@ -34,6 +34,15 @@ struct State {
     float hp_peak = 0, hp_rms_db = -120, hp_volume = 0, hp_volume_db = 0;
     // Per-app volume of the app playing into the cable.
     float app_volume = 1;
+    // The volume bars, as the system's sliders show them (0..1): the
+    // headphones' is hp_volume; openTHX's own (Windows: the cable's slider,
+    // Linux: the openTHX sink's, macOS: the bar's own value, the system has
+    // none; a change is passed on to the headphones) and each playing app's.
+    float out_volume = 1;
+    std::map<std::string, float> app_volumes;
+    bool cubic_volumes = false;  // Linux: a slider shows the cube root of its gain
+    // set_volume from the app, as gains: "device", "openthx" or "app:<exe>".
+    std::vector<std::pair<std::string, float>> volume_requests;
     std::string app_name;
     unsigned underruns = 0, glitches = 0;
     std::map<std::string, float> app_peaks;  // each playing app's input peak, for the app list

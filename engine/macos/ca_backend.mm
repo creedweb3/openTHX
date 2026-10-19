@@ -651,6 +651,24 @@ void CaAudio::update_state(State &st) {
     st.hp_volume_db = vol > 0 ? 20 * log10f(vol) : -120;
 }
 
+void CaAudio::set_hp_volume(float v) {
+    if (!hp_.id) return;
+    Float32 f = v;
+    // The main element when the device has one, else each stereo channel.
+    for (UInt32 e : {0u, 1u, 2u}) {
+        AudioObjectPropertyAddress a = {kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput, e};
+        Boolean settable = false;
+        if (!AudioObjectHasProperty(hp_.id, &a) || AudioObjectIsPropertySettable(hp_.id, &a, &settable) != noErr || !settable) continue;
+        AudioObjectSetPropertyData(hp_.id, &a, 0, nullptr, sizeof(f), &f);
+        if (e == 0) break;
+    }
+    if (v > 0) {
+        UInt32 mute = 0;
+        AudioObjectPropertyAddress a = {kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+        if (AudioObjectHasProperty(hp_.id, &a)) AudioObjectSetPropertyData(hp_.id, &a, 0, nullptr, sizeof(mute), &mute);
+    }
+}
+
 int CaAudio::acquire_rt(int) {
     // A time-constraint thread: 10 ms period, up to 2 ms of work, as the HAL IO threads are.
     mach_timebase_info_data_t tb;

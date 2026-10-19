@@ -235,6 +235,31 @@ inline std::vector<AppSession> list_sessions(IAudioSessionManager2 *manager) {
     return out;
 }
 
+// Set the volume mixer's slider of every session of `exe` (its own volume
+// bar); a volume above 0 also unmutes it, as the mixer does.
+inline void set_session_volume(IAudioSessionManager2 *manager, const std::string &exe, float v) {
+    IAudioSessionEnumerator *list = nullptr;
+    if (!manager || FAILED(manager->GetSessionEnumerator(&list))) return;
+    int count = 0;
+    list->GetCount(&count);
+    for (int i = 0; i < count; i++) {
+        IAudioSessionControl *ctl = nullptr;
+        if (FAILED(list->GetSession(i, &ctl))) continue;
+        IAudioSessionControl2 *ctl2 = nullptr;
+        ISimpleAudioVolume *vol = nullptr;
+        DWORD pid = 0;
+        if (SUCCEEDED(ctl->QueryInterface(__uuidof(IAudioSessionControl2), (void **)&ctl2)) && SUCCEEDED(ctl2->GetProcessId(&pid)) && pid &&
+            process_exe(pid) == exe && SUCCEEDED(ctl->QueryInterface(__uuidof(ISimpleAudioVolume), (void **)&vol))) {
+            vol->SetMasterVolume(v, nullptr);
+            if (v > 0) vol->SetMute(FALSE, nullptr);
+        }
+        if (vol) vol->Release();
+        if (ctl2) ctl2->Release();
+        ctl->Release();
+    }
+    list->Release();
+}
+
 // Parent of each running process, to skip a session whose ancestor is already
 // captured (process loopback includes child processes).
 inline std::map<uint32_t, uint32_t> parent_pids() {

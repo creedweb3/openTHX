@@ -449,6 +449,56 @@ class SegBar extends StatelessWidget {
   }
 }
 
+/// A volume bar (0..1) and its percentage. While it is dragged, and briefly
+/// after, it shows where it was put rather than the engine's last report, so
+/// it does not jump back before the system has the new value.
+class VolumeBar extends StatefulWidget {
+  const VolumeBar({super.key, required this.value, required this.onChanged, required this.semantic, this.count = 51, this.height = 22});
+
+  final double value;
+  final ValueChanged<double> onChanged;
+  final String semantic;
+  final int count;
+  final double height;
+
+  @override
+  State<VolumeBar> createState() => _VolumeBarState();
+}
+
+class _VolumeBarState extends State<VolumeBar> {
+  double? _local;
+  DateTime _at = DateTime(0);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    final held = _local != null && DateTime.now().difference(_at) < const Duration(milliseconds: 800);
+    final v = (held ? _local! : widget.value).clamp(0.0, 1.0);
+    final steps = widget.count - 1;
+    final at = (v * steps).round();
+    return Row(children: [
+      Expanded(
+        child: SegBar(
+          count: widget.count,
+          height: widget.height,
+          lit: (i) => i <= at,
+          mark: at,
+          semantic: (i) => '${widget.semantic} ${(i / steps * 100).round()}%',
+          pick: (i) {
+            if (i == at && held) return;
+            setState(() {
+              _local = i / steps;
+              _at = DateTime.now();
+            });
+            widget.onChanged(i / steps);
+          },
+        ),
+      ),
+      SizedBox(width: 46, child: Text('${(v * 100).round()}%', textAlign: TextAlign.right, style: TextStyle(color: p.accent))),
+    ]);
+  }
+}
+
 /// Continuous bar for a 10..100 effect level with a tick every 10. Click or
 /// drag anywhere to set the exact value.
 class LevelBar extends StatelessWidget {
@@ -799,6 +849,22 @@ class _AudioPageState extends State<AudioPage> {
       ]),
     );
 
+    // The system's own sliders: moved here or there, both follow.
+    Widget volumeRow(String label, double value, String target, {bool last = false}) => Padding(
+          padding: EdgeInsets.only(bottom: last ? 0 : 8),
+          child: Row(children: [
+            SizedBox(width: 150, child: Text(label, overflow: TextOverflow.ellipsis)),
+            Expanded(child: VolumeBar(value: value, semantic: '$label volume', onChanged: (v) => engine.setVolume(target, v))),
+          ]),
+        );
+    final volume = RiceBox(
+      title: 'volume',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        volumeRow(st.output.isEmpty ? 'headphones' : _deviceShort(st.output), st.hpVolume, 'device'),
+        volumeRow('openthx', st.outVolume, 'openthx', last: true),
+      ]),
+    );
+
     final sounds = [
       ('openthx', 'openthx', 'apps play through openthx', true),
       // Comparing needs the real THX Spatial device, which only exists on Windows.
@@ -895,7 +961,7 @@ class _AudioPageState extends State<AudioPage> {
       ]),
     );
 
-    return Columns(left: _stack([thx, listen, test]), right: _stack([ears, path]));
+    return Columns(left: _stack([thx, volume, listen, test]), right: _stack([ears, path]));
   }
 }
 
@@ -1401,6 +1467,21 @@ class _AppsPageState extends State<AppsPage> {
         ]),
       ),
       SizedBox(width: 70, child: a.active ? MiniLevel(value: a.peak) : null),
+      const SizedBox(width: 12),
+      // The app's own volume (the system's mixer slider for it), while it plays.
+      SizedBox(
+        width: 180,
+        child: a.active && a.volume != null
+            ? VolumeBar(
+                value: a.volume!,
+                count: 21,
+                height: 16,
+                semantic: '${_appName(a)} volume',
+                onChanged: (v) => engine.setVolume('app', v, app: a.name),
+              )
+            : null,
+      ),
+      const SizedBox(width: 12),
       Expanded(
         child: Wrap(spacing: 6, runSpacing: 6, children: [
           for (final (m, label) in AppsPage._order.where((m) => a.modes.contains(m.$1)))

@@ -24,6 +24,7 @@ class EngineStatus {
     this.hpVolume = 0,
     this.hpVolumeDb = 0,
     this.appVolume = 1,
+    this.outVolume = 1,
     this.appName = '',
     this.apps = const [],
     this.settingsVersion = 0,
@@ -49,6 +50,7 @@ class EngineStatus {
         hpVolume: (j['hp_volume'] as num?)?.toDouble() ?? 0,
         hpVolumeDb: (j['hp_volume_db'] as num?)?.toDouble() ?? 0,
         appVolume: (j['app_volume'] as num?)?.toDouble() ?? 1,
+        outVolume: (j['out_volume'] as num?)?.toDouble() ?? 1,
         appName: j['app_name'] as String? ?? '',
         apps: [
           for (final a in (j['apps'] as List? ?? const []).whereType<Map<String, dynamic>>())
@@ -62,6 +64,7 @@ class EngineStatus {
               active: a['active'] as bool? ?? false,
               peak: (a['peak'] as num?)?.toDouble() ?? 0,
               capture: a['capture'] as String? ?? 'ok',
+              volume: (a['volume'] as num?)?.toDouble(),
             ),
         ],
         settingsVersion: j['settings_version'] as int? ?? 0,
@@ -96,6 +99,11 @@ class EngineStatus {
   final double appVolume;
   final String appName;
 
+  /// openTHX's own volume (0..1, as the system shows it): the cable's slider on
+  /// Windows, the openTHX sink's on Linux, the bar's own on macOS. As with
+  /// Razer THX, a change of it is passed on to the headphones' volume.
+  final double outVolume;
+
   /// Razer-style per-app sound modes (Razer's list plus apps seen playing).
   final List<AppMode> apps;
 
@@ -126,7 +134,12 @@ class AppMode {
       this.title = '',
       this.active = false,
       this.peak = 0,
-      this.capture = 'ok'});
+      this.capture = 'ok',
+      this.volume});
+
+  /// The app's own volume (0..1, as the system's mixer shows it) while it
+  /// plays through openTHX, else null.
+  final double? volume;
 
   /// The engine's capture watchdog: "ok", "reconnecting" (a silent capture
   /// is being replaced) or "silent" (the system says it plays, no sound comes in).
@@ -491,6 +504,10 @@ class EngineClient extends ChangeNotifier {
 
   /// Sound mode used while [app] plays (see [AppMode]).
   void setAppMode(String app, String mode) => _send({'cmd': 'set_app_mode', 'app': app, 'mode': mode});
+
+  /// Move a volume bar: 'device' (the headphones), 'openthx', or 'app' with [app].
+  void setVolume(String target, double value, {String? app}) =>
+      _send({'cmd': 'set_volume', 'target': target, 'app': ?app, 'value': value.clamp(0.0, 1.0)});
 
   /// Copy Razer THX's current settings and app modes into openTHX.
   void importRazer() => _send({'cmd': 'import_razer'});

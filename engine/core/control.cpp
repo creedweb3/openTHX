@@ -90,9 +90,9 @@ std::string status_json(State &st) {
     auto num = [](float v) { return std::isfinite(v) ? v : 0.0f; };  // JSON has no nan or inf
     snprintf(nums, sizeof(nums),
              "\"in_peak\":%.4f,\"out_peak\":%.4f,\"gain\":%.4f,\"underruns\":%u,\"glitches\":%u,"
-             "\"hp_peak\":%.4f,\"hp_rms_db\":%.2f,\"hp_volume\":%.4f,\"hp_volume_db\":%.2f,\"app_volume\":%.4f",
+             "\"hp_peak\":%.4f,\"hp_rms_db\":%.2f,\"hp_volume\":%.4f,\"hp_volume_db\":%.2f,\"app_volume\":%.4f,\"out_volume\":%.4f",
              num(st.in_peak), num(st.out_peak), num(st.gain), st.underruns, st.glitches, num(st.hp_peak), num(st.hp_rms_db), num(st.hp_volume),
-             num(st.hp_volume_db), num(st.app_volume));
+             num(st.hp_volume_db), num(st.app_volume), num(st.out_volume));
     std::string profiles, apps, outputs;
     for (auto &o : st.outputs) outputs += (outputs.empty() ? "\"" : ",\"") + json_escape(o) + "\"";
     for (auto &p : st.profiles) profiles += (profiles.empty() ? "\"" : ",\"") + json_escape(p) + "\"";
@@ -131,8 +131,11 @@ std::string status_json(State &st) {
         snprintf(peak, sizeof(peak), "%.4f", k == st.app_peaks.end() ? 0.0f : k->second);
         auto cs = st.capture_state.find(a);
         std::string capture = cs == st.capture_state.end() ? "ok" : cs->second;
+        char volume[32] = "";  // the app's own volume, while it plays
+        auto av = st.app_volumes.find(a);
+        if (av != st.app_volumes.end()) snprintf(volume, sizeof(volume), ",\"volume\":%.4f", num(av->second));
         apps += std::string(apps.empty() ? "" : ",") + "{\"name\":\"" + json_escape(a) + "\",\"capture\":\"" + capture + "\",\"title\":\"" +
-                json_escape(row.title) + "\",\"active\":" + (row.active ? "true" : "false") + ",\"peak\":" + peak + ",\"mode\":\"" +
+                json_escape(row.title) + "\",\"active\":" + (row.active ? "true" : "false") + ",\"peak\":" + peak + volume + ",\"mode\":\"" +
                 effective_mode(st, a) + "\",\"game\":\"" + json_escape(g == st.games.end() ? "" : g->second.name) +
                 "\",\"modes\":[" + modes + "]}";
     }
@@ -161,6 +164,7 @@ std::string status_json(State &st) {
 //   {"cmd":"test_stop"}
 //   {"cmd":"remove_app","app":"x.exe"}  forget an app that is not playing
 //   {"cmd":"set_output","name":"Headphones (Px7 S3)"}  play to another device (saved for next time)
+//   {"cmd":"set_volume","target":"device"|"openthx"|"app"[,"app":"x.exe"],"value":0.42}  a volume bar (0..1, as the system shows it)
 void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> &quit) {
 #ifdef _WIN32
     WSADATA wsa;
@@ -303,6 +307,22 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                         bool plain = name.size() <= 255 &&
                                      std::none_of(name.begin(), name.end(), [](char ch) { return (unsigned char)ch < 0x20 || ch == 0x7f; });
                         if (plain) st.pending_output = name;
+                    } else if (cmd == "set_volume") {
+                        // A volume bar moved: shown at once, set by the platform main.
+                        std::string target = json_get(msg, "target"), app = safe_name(json_get(msg, "app"));
+                        float v = std::min(std::max((float)atof(json_get(msg, "value").c_str()), 0.0f), 1.0f);
+                        if (!std::isfinite(v)) v = 0;
+                        float gain = st.cubic_volumes ? v * v * v : v;
+                        if (target == "device") {
+                            st.hp_volume = v;
+                            st.volume_requests.push_back({target, gain});
+                        } else if (target == "openthx") {
+                            st.out_volume = v;
+                            st.volume_requests.push_back({target, gain});
+                        } else if (target == "app" && !app.empty()) {
+                            st.app_volumes[app] = v;
+                            st.volume_requests.push_back({"app:" + app, gain});
+                        }
                     } else if (cmd == "import_razer") {
                         st.pending_import = true;
                     } else if (cmd == "test") {

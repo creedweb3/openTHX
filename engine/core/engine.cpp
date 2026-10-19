@@ -308,6 +308,15 @@ void Engine::follow_apps(const std::vector<AppSession> &list) {
     {
         std::lock_guard<std::mutex> g(st.lock);
         on_cable = st.mode == "openthx" || st.mode == "bypass";
+        // Each playing app's own volume, for its bar (an app with several
+        // sessions shows the loudest).
+        st.app_volumes.clear();
+        for (auto &a : list)
+            if (on_cable && a.active && !a.exe.empty()) {
+                float v = st.cubic_volumes ? cbrtf(a.volume) : a.volume;
+                auto it = st.app_volumes.find(a.exe);
+                st.app_volumes[a.exe] = it == st.app_volumes.end() ? v : std::max(it->second, v);
+            }
     }
     std::map<uint32_t, uint32_t> parents;
     for (auto &a : list) {

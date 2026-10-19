@@ -29,6 +29,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -134,6 +136,9 @@ int main(int argc, char **argv) {
     follow_rate();
     std::string preferred = out_name;
     uint64_t last_device_check = 0;
+    // Each app's volume bar: macOS has no slider for it, so openTHX applies
+    // it (after THX).
+    std::map<std::string, float> app_volumes;
     audio.update_state(st);
     fprintf(stderr, "openthx: apps on %s -> THX -> %s (%s), control on 127.0.0.1:%d. Type 'quit' to stop.\n", st.input_name.c_str(),
             st.output_name.c_str(), capture == CaAudio::Capture::mix ? "one mix" : "per app", port);
@@ -207,10 +212,27 @@ int main(int argc, char **argv) {
                     if (!other.empty()) audio.switch_output(other);
                 }
             }
+            std::vector<std::pair<std::string, float>> volumes;
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                volumes.swap(st.volume_requests);
+            }
+            for (auto &[target, v] : volumes) {
+                // openTHX's bar, as Razer's service (and the Windows and Linux
+                // engines) does with its volume: the mix plays at full level,
+                // and a change is passed on to the headphones' own volume.
+                if (target == "device" || target == "openthx") audio.set_hp_volume(v);
+                else if (target.rfind("app:", 0) == 0) app_volumes[target.substr(4)] = v;
+            }
             follow_rate();
             eng.on_output_mode();
             eng.handle_import();
-            eng.follow_apps(audio.apps());
+            auto apps_now = audio.apps();
+            for (auto &a : apps_now) {  // applied by the engine after THX, as an app's volume elsewhere
+                auto it = app_volumes.find(a.exe);
+                if (it != app_volumes.end()) a.volume = it->second;
+            }
+            eng.follow_apps(apps_now);
         }
         eng.drain();
         eng.apply_control();

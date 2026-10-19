@@ -78,7 +78,14 @@ public:
     std::vector<AppSession> apps();  // app streams linked to openTHX's sink
     void close_tap(const std::shared_ptr<Tap> &t);
     void update_state(State &st);  // mode, devices, volume, counters
-    float gain() const { return gain_.load(); }  // openTHX's sink volume, applied to the mix
+    // Nodes behind a volume bar: "device" (the headphones), "openthx" (its
+    // sink) or "app:<exe>" (that app's streams).
+    std::vector<uint32_t> volume_nodes(const std::string &target);
+    float gain() const { return gain_.load(); }  // openTHX's sink volume (0 when muted)
+    // Its slider and mute apart, to pass a change on to the headphones;
+    // level -1 until the sink's volume is known.
+    float sink_level() const { return sink_level_.load(); }
+    bool sink_mute() const { return sink_mute_.load(); }
 
     Ring out{(size_t)kRate * 2 / 2};  // mixed stereo for the data thread, 0.5 s, at out_rate
     int out_rate = kRate;             // the headphones' rate: kRate in Mode A
@@ -191,7 +198,8 @@ private:
     std::vector<float> play_;  // play(): Mode B runs it on the headphones' data thread
     bool primed_ = false;
     uint64_t frames_ = 0, short_at_ = 0;  // frames played; when the ring last ran short
-    std::atomic<float> gain_{1.0f};
+    std::atomic<float> gain_{1.0f}, sink_level_{-1.0f};
+    std::atomic<bool> sink_mute_{false};
     // What goes to the headphones: peak decaying over ~0.3 s and a 3 s
     // running mean square, as the Windows loopback meter.
     std::atomic<float> hp_peak_{0}, hp_mean_sq_{0};

@@ -973,6 +973,23 @@ int main(int argc, char **argv) {
             std::string now = find_output(st.outputs, picked);
             if (!now.empty() && now != hp->name) switch_output(now);
         }
+        std::vector<std::pair<std::string, float>> volumes;
+        {
+            std::lock_guard<std::mutex> g(st.lock);
+            volumes.swap(st.volume_requests);
+        }
+        for (auto &[target, v] : volumes) {  // the volume bars: the system's own sliders
+            if (target == "device" && hp->volume) {
+                hp->volume->SetMasterVolumeLevelScalar(v, nullptr);
+                if (v > 0) hp->volume->SetMute(FALSE, nullptr);
+            } else if (target == "openthx" && volume) {  // passed on to the headphones as any change of it
+                volume->SetMasterVolumeLevelScalar(v, nullptr);
+                if (v > 0) volume->SetMute(FALSE, nullptr);
+            } else if (target.rfind("app:", 0) == 0) {
+                set_session_volume(sessions, target.substr(4), v);
+                last_app_check = 0;  // the bar reads it back at once
+            }
+        }
         if (hp->ren.lost) {
             // Streams on a vanished device never recover; the next check
             // picks where to play now.
@@ -1067,10 +1084,17 @@ int main(int argc, char **argv) {
                 hp->volume->GetMasterVolumeLevel(&db);
                 hp->volume->GetMute(&mute);
             }
+            float cable = 1;  // openTHX's volume bar: the cable's slider
+            BOOL cable_muted = FALSE;
+            if (volume) {
+                volume->GetMasterVolumeLevelScalar(&cable);
+                volume->GetMute(&cable_muted);
+            }
             {
                 std::lock_guard<std::mutex> g(st.lock);
                 st.hp_volume = mute ? 0 : scalar;
                 st.hp_volume_db = mute ? -120 : db;
+                st.out_volume = cable_muted ? 0 : cable;
             }
             last_default_check = GetTickCount64();
         }
