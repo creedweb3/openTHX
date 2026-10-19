@@ -100,8 +100,8 @@ class EngineStatus {
   final String appName;
 
   /// openTHX's own volume (0..1, as the system shows it): the cable's slider on
-  /// Windows, the openTHX sink's on Linux, the bar's own on macOS. Applied to
-  /// the mix; the headphones' volume is separate.
+  /// Windows, the openTHX sink's on Linux, the bar's own on macOS. As with
+  /// Razer THX, a change of it is passed on to the headphones' volume.
   final double outVolume;
 
   /// Razer-style per-app sound modes (Razer's list plus apps seen playing).

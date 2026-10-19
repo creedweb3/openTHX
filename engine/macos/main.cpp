@@ -136,10 +136,8 @@ int main(int argc, char **argv) {
     follow_rate();
     std::string preferred = out_name;
     uint64_t last_device_check = 0;
-    // The volume bars macOS has no slider for, applied by openTHX: its own
-    // (on the mix; the headphones keep theirs, as on Windows and Linux) and
-    // each app's (after THX).
-    float own_volume = 1.0f, applied_volume = 1.0f;
+    // Each app's volume bar: macOS has no slider for it, so openTHX applies
+    // it (after THX).
     std::map<std::string, float> app_volumes;
     audio.update_state(st);
     fprintf(stderr, "openthx: apps on %s -> THX -> %s (%s), control on 127.0.0.1:%d. Type 'quit' to stop.\n", st.input_name.c_str(),
@@ -220,8 +218,10 @@ int main(int argc, char **argv) {
                 volumes.swap(st.volume_requests);
             }
             for (auto &[target, v] : volumes) {
-                if (target == "device") audio.set_hp_volume(v);
-                else if (target == "openthx") own_volume = v;
+                // openTHX's bar, as Razer's service (and the Windows and Linux
+                // engines) does with its volume: the mix plays at full level,
+                // and a change is passed on to the headphones' own volume.
+                if (target == "device" || target == "openthx") audio.set_hp_volume(v);
                 else if (target.rfind("app:", 0) == 0) app_volumes[target.substr(4)] = v;
             }
             follow_rate();
@@ -248,20 +248,7 @@ int main(int argc, char **argv) {
                 }
                 o = &resampled;
             }
-            if (own_volume == 1.0f && applied_volume == 1.0f) {
-                if (!audio.out.push(o->data(), o->size())) audio.glitches++;
-                return;
-            }
-            // openTHX's volume bar, ramped across the block (no zipper noise).
-            std::vector<float> v(*o);
-            const size_t frames = v.size() / 2;
-            for (size_t f = 0; f < frames; f++) {
-                float k = applied_volume + (own_volume - applied_volume) * (f + 1) / frames;
-                v[f * 2] *= k;
-                v[f * 2 + 1] *= k;
-            }
-            applied_volume = own_volume;
-            if (!audio.out.push(v.data(), v.size())) audio.glitches++;
+            if (!audio.out.push(o->data(), o->size())) audio.glitches++;
         });
         if (stats_every <= 0) continue;
         if (woken) busy.push_back(now_us() - t0);

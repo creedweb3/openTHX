@@ -119,7 +119,8 @@ static void save_app_icon(const AppSession &a, const std::string &profiles_dir) 
     }).detach();
 }
 
-// The volume bars: wpctl sets a node's volume as the sound settings do (a
+// Volumes the engine sets (the volume bars, and openTHX's volume passed on
+// to the headphones): wpctl sets a node's volume as the sound settings do (a
 // device's route, a stream's channels), on the cubic scale they show. One
 // worker, the newest value per node, so a dragged bar ends where it was let go.
 class VolumeSetter {
@@ -268,6 +269,8 @@ int main(int argc, char **argv) {
     std::string preferred = out_name;
     uint64_t last_device_check = 0;
     VolumeSetter volume_setter;
+    float sink_level = -1.0f;  // openTHX's sink volume as last seen (-1: not yet)
+    bool sink_mute = false;
     audio.update_state(st);
     fprintf(stderr, "openthx: apps on %s -> THX -> %s, control on 127.0.0.1:%d. Type 'quit' to stop.\n", st.input_name.c_str(),
             st.output_name.c_str(), port);
@@ -371,6 +374,24 @@ int main(int argc, char **argv) {
             }
             for (auto &[target, gain] : volumes)
                 for (uint32_t node : audio.volume_nodes(target)) volume_setter.set(node, cbrtf(gain), gain > 0 ? 0 : -1);
+            // Volume, as Razer's service (and the Windows engine) does it: the
+            // mix plays at full level, and a change of openTHX's sink volume
+            // (the system volume: the volume keys and the sound menu move it)
+            // is passed on to the headphones' own volume once. In between the
+            // headphones keep whatever is set on them.
+            if (mode == "openthx" || mode == "bypass") {
+                float level = audio.sink_level();
+                bool mute = audio.sink_mute();
+                if (level >= 0 && sink_level < 0) {  // first look: nothing has changed yet
+                    sink_level = level;
+                    sink_mute = mute;
+                } else if (level >= 0 && (fabsf(level - sink_level) > 0.001f || mute != sink_mute)) {
+                    for (uint32_t node : audio.volume_nodes("device"))
+                        volume_setter.set(node, cbrtf(level), mute != sink_mute ? (mute ? 1 : 0) : -1);
+                    sink_level = level;
+                    sink_mute = mute;
+                }
+            }
             follow_rate();
             eng.on_output_mode();
             eng.handle_import();
@@ -407,25 +428,8 @@ int main(int argc, char **argv) {
                 }
                 o = &resampled;
             }
-            const std::vector<float> &out = *o;
-            // openTHX's sink volume (the system volume) applies to the mix;
-            // the headphones keep their own, as on Windows. Ramped across the
-            // block, so moving it makes no zipper noise.
-            static float applied = 1.0f;
-            float g = audio.gain();
-            if (g == 1.0f && applied == 1.0f) {
-                if (!audio.out.push(out.data(), out.size())) audio.glitches++;
-                return;
-            }
-            std::vector<float> v(out);
-            const size_t frames = v.size() / 2;
-            for (size_t f = 0; f < frames; f++) {
-                float k = applied + (g - applied) * (f + 1) / frames;
-                v[f * 2] *= k;
-                v[f * 2 + 1] *= k;
-            }
-            applied = g;
-            if (!audio.out.push(v.data(), v.size())) audio.glitches++;
+            // Full level: openTHX's volume is passed on to the headphones.
+            if (!audio.out.push(o->data(), o->size())) audio.glitches++;
         });
         if (stats_every <= 0) continue;
         if (woken) busy.push_back(now_us() - t0);
