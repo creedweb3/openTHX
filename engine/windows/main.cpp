@@ -12,10 +12,10 @@
 // Profiles are Settings protobufs in --profiles: device.pb and comm.pb hold the
 // device-wide and voice-chat settings, every other *.pb is an app profile.
 //
-// Volume: three sliders, each on its own: the app's own, the --volume playback
-// device's (the cable apps play into: openTHX's volume, applied to the mix in
-// the engine), and the headphones' own, which the engine sets only when its
-// volume bar is moved.
+// Volume: the app's own (applied after THX, as Windows does with real THX),
+// and two bars, each on its own: openTHX's (the --volume playback device's
+// slider, the cable apps play into) and the headphones'. The mix plays at full
+// level; the headphones' volume is set to the product (core/volume_link.h).
 //
 // Compare mode (Windows only): the unprocessed input is sent to the real THX
 // Spatial endpoint instead, so the user can switch between openTHX and THX.
@@ -60,6 +60,7 @@
 #include "../core/razer.h"
 #include "../core/settings.h"
 #include "../core/util.h"
+#include "../core/volume_link.h"
 #include "../thx_mfx_resampler.h"
 #include "app_pipes.h"
 
@@ -904,8 +905,8 @@ int main(int argc, char **argv) {
     std::string preferred = out_name;
     auto hp = std::make_unique<Output>();
     std::vector<float> ear_in(kBlock), ear_out;
-    std::vector<float> scaled;  // the mix at openTHX's volume
-    float cable_gain = 1.0f;    // openTHX's volume as applied to the last block
+    VolumeLink link;  // the headphones' volume = their bar x openTHX's (the cable's slider)
+    std::string linked_to;  // the headphones the link was made for
     std::string failed;  // a device that would not open; tried again after 3 s
     ULONGLONG failed_at = 0;
     // Open `name`, then close the device playing now, so the gap is only the
@@ -978,8 +979,10 @@ int main(int argc, char **argv) {
         }
         for (auto &[target, v] : volumes) {  // the volume bars: the system's own sliders
             if (target == "device" && hp->volume) {
-                hp->volume->SetMasterVolumeLevelScalar(v, nullptr);
+                if (link.active()) link.bar = v;  // the headphones' volume follows at the next check
+                else hp->volume->SetMasterVolumeLevelScalar(v, nullptr);
                 if (v > 0) hp->volume->SetMute(FALSE, nullptr);
+                last_default_check = 0;
             } else if (target == "openthx" && volume) {
                 volume->SetMasterVolumeLevelScalar(v, nullptr);
                 if (v > 0) volume->SetMute(FALSE, nullptr);
@@ -1088,9 +1091,25 @@ int main(int argc, char **argv) {
                 volume->GetMasterVolumeLevelScalar(&cable);
                 volume->GetMute(&cable_muted);
             }
+            std::string mode;
             {
                 std::lock_guard<std::mutex> g(st.lock);
-                st.hp_volume = mute ? 0 : scalar;
+                mode = st.mode;
+            }
+            if (hp->volume && volume && (mode == "openthx" || mode == "bypass")) {
+                if (hp->name != linked_to) link.reset();  // another device: its own bar
+                linked_to = hp->name;
+                float set = link.update(scalar, cable_muted ? 0 : cable, GetTickCount64());
+                if (set >= 0) {
+                    hp->volume->SetMasterVolumeLevelScalar(set, nullptr);
+                    hp->volume->GetMasterVolumeLevel(&db);
+                }
+            } else {
+                link.reset();  // real THX or another output drives the headphones
+            }
+            {
+                std::lock_guard<std::mutex> g(st.lock);
+                st.hp_volume = mute ? 0 : link.active() ? link.bar : scalar;
                 st.hp_volume_db = mute ? -120 : db;
                 st.out_volume = cable_muted ? 0 : cable;
             }
@@ -1115,32 +1134,8 @@ int main(int argc, char **argv) {
         eng.speaker_test();
         eng.mix([&](const std::vector<float> &mixed) {
             if (!hp->ren.client) return;  // no device to play to right now
-            // openTHX's own volume: the cable's slider (the default device, so
-            // the volume keys and the sound flyout move it), applied to the mix
-            // at its dB value. The headphones keep their own slider: app x
-            // openTHX x headphones, each set on its own (as on Linux and macOS).
-            float target = 1.0f;
-            if (volume) {
-                float db = 0.0f;
-                BOOL mute = FALSE;
-                volume->GetMasterVolumeLevel(&db);
-                volume->GetMute(&mute);
-                target = mute ? 0.0f : powf(10.0f, db / 20.0f);
-                std::lock_guard<std::mutex> g(st.lock);
-                st.gain = target;
-            }
-            const std::vector<float> *o = &mixed;
-            if (target != 1.0f || cable_gain != 1.0f) {  // ramped across the block: no zipper noise when it moves
-                scaled.resize(mixed.size());
-                for (int f = 0; f < kBlock; f++) {
-                    float g = cable_gain + (target - cable_gain) * (f + 1) / kBlock;
-                    scaled[f * 2] = mixed[f * 2] * g;
-                    scaled[f * 2 + 1] = mixed[f * 2 + 1] * g;
-                }
-                cable_gain = target;
-                o = &scaled;
-            }
-            const std::vector<float> &out = *o;
+            // Full level: openTHX's volume is the headphones' (VolumeLink).
+            const std::vector<float> &out = mixed;
             Stream &ren = hp->ren;
             if (ren.rate == kRate) {
                 ren.fifo.insert(ren.fifo.end(), out.begin(), out.end());

@@ -81,7 +81,8 @@ public:
     // Nodes behind a volume bar: "device" (the headphones), "openthx" (its
     // sink) or "app:<exe>" (that app's streams).
     std::vector<uint32_t> volume_nodes(const std::string &target);
-    float gain() const { return gain_.load(); }  // openTHX's sink volume, applied to the mix
+    float gain() const { return gain_.load(); }  // openTHX's sink volume (0 when muted)
+    float hp_level();  // the headphones' volume as the sound settings show it, not counting mute; -1 when unknown
 
     Ring out{(size_t)kRate * 2 / 2};  // mixed stereo for the data thread, 0.5 s, at out_rate
     int out_rate = kRate;             // the headphones' rate: kRate in Mode A

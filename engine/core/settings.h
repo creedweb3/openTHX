@@ -37,7 +37,9 @@ struct State {
     // The volume bars, as the system's sliders show them (0..1): the
     // headphones' is hp_volume; openTHX's own (Windows: the cable's slider,
     // Linux: the openTHX sink's, macOS: the bar's own value, the system has
-    // none; applied to the mix, each bar on its own) and each playing app's.
+    // none) and each playing app's. The mix stays at full level: the
+    // headphones' real volume is their bar x openTHX's (core/volume_link.h),
+    // and hp_volume shows the bar.
     float out_volume = 1;
     std::map<std::string, float> app_volumes;
     bool cubic_volumes = false;  // Linux: a slider shows the cube root of its gain
