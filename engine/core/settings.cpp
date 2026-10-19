@@ -80,7 +80,7 @@ std::vector<std::string> list_profiles(const std::string &dir) {
 // reads them from Razer: device and comm settings, the "THX Spatial Audio"
 // settings (the blob most apps in that mode share), each game's stored
 // settings for the mode Razer has it in (apps/<exe>.<IMM|COM>.pb), and the
-// per-app modes for apps not yet set in openTHX.
+// per-app modes of every app Razer lists (apps only openTHX knows keep theirs).
 bool import_razer(State &st, RazerSource &razer) {
     Blob device = razer.blob("Devices", "HP_22AD");
     if (device.empty()) return false;
@@ -102,11 +102,17 @@ bool import_razer(State &st, RazerSource &razer) {
     int best = 0;
     for (auto &[k, n] : votes)
         if (n > best) best = n, spatial_key = k;
+    // Of the blobs with that sound, the one most apps hold byte for byte:
+    // Razer keeps older calibration snapshots in some apps' blobs (the first
+    // by name was ArmouryCrate's, with the rear speakers at +-150 instead of
+    // the +-120 real THX plays now).
+    std::map<Blob, int> exact;
     for (auto &[app, b] : blobs)
-        if (!spatial_key.empty() && sound_key(b) == spatial_key) {
-            write_file(join(dir, "spatial.pb"), b);
-            break;
-        }
+        if (!spatial_key.empty() && sound_key(b) == spatial_key) exact[b]++;
+    const Blob *spatial = nullptr;
+    for (auto &[b, n] : exact)
+        if (!spatial || n > exact[*spatial]) spatial = &b;
+    if (spatial) write_file(join(dir, "spatial.pb"), *spatial);
 
     const std::string apps_dir = join(dir, "apps");
     make_dir(apps_dir);
@@ -129,7 +135,10 @@ bool import_razer(State &st, RazerSource &razer) {
             }
             write_file(join(apps_dir, app + "." + mode + ".pb"), b);
         }
-        if (!st.app_modes.count(app)) st.app_modes[app] = mode;
+        // Razer's mode wins: the import makes openTHX sound as real THX does
+        // now (an app left in stereo here while Razer plays it in THX Spatial
+        // was the audible difference).
+        if (!mode.empty()) st.app_modes[app] = mode;
     }
     save_app_modes(st);
     return true;
