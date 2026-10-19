@@ -164,7 +164,9 @@ void Engine::apply_settings(AppPipe &p) {
     std::string path, key;
     settings_for(p.exe, s, path, key, d, c);
     if (s.empty() || key == p.settings_key) return;
-    if (verbose || getenv("OPENTHX_DUMP")) fprintf(stderr, "openthx: %s: settings re-applied (%s)\n", p.exe.c_str(), key.substr(0, key.find('|')).c_str());
+    if (verbose || getenv("OPENTHX_DUMP"))
+        fprintf(stderr, "openthx: %llu ms: %s: settings re-applied (%s)\n", (unsigned long long)now_ms(), p.exe.c_str(),
+                key.substr(0, key.find('|')).c_str());
     p.settings_key = key;
     p.stream_path = path;
     queue_settings(p, s, d, c);
@@ -228,9 +230,20 @@ bool Engine::start_pipe(const AppSession &a) {
     std::string key;
     settings_for(a.exe, s, p->stream_path, key, d, c);
     p->settings_key = key;
-    p->thx = audio_.make_thx();
-    p->thx->verbose = verbose;
-    if (!p->thx->load()) return false;
+    // This app's THX instance from a moment ago (the output went to real THX
+    // and back, or the app paused): already started, so it plays at once.
+    // Starting a new one holds up the audio thread for tens of ms, which,
+    // switch after switch, was an underrun each time ("chi chi").
+    auto parked = parked_.find(a.exe);
+    if (parked != parked_.end()) {
+        p->thx = std::move(parked->second.thx);
+        p->parked_channels = parked->second.channels;
+        parked_.erase(parked);
+    } else {
+        p->thx = audio_.make_thx();
+        p->thx->verbose = verbose;
+        if (!p->thx->load()) return false;
+    }
     p->thx->set_settings(fix_zero_ranges(s), fix_zero_ranges(d), c);
     p->last_data = p->opened_at = now_ms();
     p->wet = spatial_off_ ? 0.0f : 1.0f;
@@ -351,7 +364,16 @@ void Engine::follow_apps(const std::vector<AppSession> &list) {
         it = std::any_of(list.begin(), list.end(), [&](auto &s) { return s.pid == it->first; }) ? std::next(it) : rebuilt_at_.erase(it);
     pipes.erase(std::remove_if(pipes.begin(), pipes.end(),
                                [&](auto &p) {
-                                   if (rebuild.count(p->pid) && p.get() != test_pipe_) return true;  // reopened next time
+                                   // A pipe that closes keeps its started THX instance parked
+                                   // (Engine::parked_), so its app plays again without a start.
+                                   auto park = [&]() {
+                                       if (p->thx && p->thx_channels && !p->failed)
+                                           parked_[p->exe] = {std::move(p->thx), p->thx_channels, now_ms()};
+                                   };
+                                   if (rebuild.count(p->pid) && p.get() != test_pipe_) {  // reopened next time
+                                       park();
+                                       return true;
+                                   }
                                    if (p.get() == test_pipe_) {
                                        bool done = test_queue_.empty() && p->fifo.empty();
                                        if (done) test_pipe_ = nullptr;
@@ -365,10 +387,16 @@ void Engine::follow_apps(const std::vector<AppSession> &list) {
                                        if (p->level > 0.0f && now_ms() - p->closing_since < 100) return false;
                                    }
                                    bool stop = !listed || idle || p->failed || !on_cable;
-                                   if (stop) fprintf(stderr, "openthx: %s (pid %lu) stopped\n", p->exe.c_str(), (unsigned long)p->pid);
+                                   if (stop) {
+                                       fprintf(stderr, "openthx: %s (pid %lu) stopped\n", p->exe.c_str(), (unsigned long)p->pid);
+                                       park();
+                                   }
                                    return stop;
                                }),
                 pipes.end());
+    // Parked instances not taken back within 30 s are released.
+    for (auto it = parked_.begin(); it != parked_.end();)
+        it = now_ms() - it->second.at > 30000 ? parked_.erase(it) : std::next(it);
     bool dirty;
     std::vector<std::pair<std::string, std::string>> changes;  // app, old mode
     std::vector<std::string> new_modes;
@@ -595,7 +623,23 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
             if (p.get() != test_pipe_ && p->thx_channels == 0) {
                 if (pipe_peak == 0) continue;  // nothing heard yet: THX starts on the app's first sound
                 p->thx_channels = surround_peak > 0 || surround_pids_.count(p->pid) ? channels : 2;
-                if (!p->thx->start(p->thx_channels, kBlock)) {
+                if (p->parked_channels && p->parked_channels != p->thx_channels) {
+                    // A parked instance for another channel count: a fresh one after all.
+                    p->thx = audio_.make_thx();
+                    p->thx->verbose = verbose;
+                    Blob s, d, c;
+                    std::string path, key;
+                    settings_for(p->exe, s, path, key, d, c);
+                    if (!p->thx->load()) {
+                        p->failed = true;
+                        continue;
+                    }
+                    p->thx->set_settings(fix_zero_ranges(s), fix_zero_ranges(d), c);
+                    p->parked_channels = 0;
+                }
+                if (p->parked_channels == p->thx_channels) {
+                    p->parked_channels = 0;  // already started: plays from this block
+                } else if (!p->thx->start(p->thx_channels, kBlock)) {
                     fprintf(stderr, "openthx: THX failed to start for %s\n", p->exe.c_str());
                     p->failed = true;
                     continue;

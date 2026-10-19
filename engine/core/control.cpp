@@ -247,6 +247,8 @@ void control_server(State &st, AudioBackend &audio, int port, std::atomic<bool> 
                     break;
                 }
                 std::string cmd = json_get(msg, "cmd"), reply;
+                if (getenv("OPENTHX_DUMP") && cmd != "get_settings")  // debugging: what the app asked, and when
+                    fprintf(stderr, "openthx: %llu ms: %.90s\n", (unsigned long long)now_ms(), msg.c_str());
                 {
                     std::lock_guard<std::mutex> g(st.lock);
                     if (cmd == "set_profile") st.pending_profile = safe_name(json_get(msg, "name"));

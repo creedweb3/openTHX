@@ -822,9 +822,12 @@ void PwAudio::play(uint32_t n) {
     size_t want = (size_t)n * 2, have = out.size();
     if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
     if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
-    // One block primed (docs 1.6), so a late reply from Wine is not an underrun.
+    // An 80 ms cushion before playing (re)starts (as on Windows and macOS):
+    // audio arriving unevenly after a switch, or a late reply from Wine,
+    // builds up instead of chopping into short bursts with gaps.
+    constexpr size_t kPrimeBlocks = 8;
     bool resumed = false;
-    if (!primed_ && have >= want + (size_t)out_block * 2) {
+    if (!primed_ && have >= want + (size_t)out_block * 2 * kPrimeBlocks) {
         primed_ = true;
         resumed = short_at_ != 0;
         // Audio back within 200 ms of running short: the worker was late
@@ -832,8 +835,8 @@ void PwAudio::play(uint32_t n) {
         if (short_at_ && frames_ - short_at_ < (uint64_t)out_rate / 5) underruns.fetch_add(1, std::memory_order_relaxed);
         short_at_ = 0;
     }
-    if (primed_ && have > want + (size_t)out_block * 2 * 10) {  // > 100 ms queued, as on Windows
-        out.pop(nullptr, have - want - (size_t)out_block * 2 * 2);
+    if (primed_ && have > want + (size_t)out_block * 2 * 20) {  // > 200 ms queued: back to the cushion, as on Windows
+        out.pop(nullptr, have - want - (size_t)out_block * 2 * kPrimeBlocks);
         glitches.fetch_add(1, std::memory_order_relaxed);
     }
     // Short of a quantum (an app stopped, or the worker is late): play

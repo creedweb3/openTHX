@@ -313,7 +313,7 @@ void CaAudio::render(float *dst, uint32_t n) {
         short_at_ = 0;
     }
     // A minute without underruns: give back half the extra slack (latency).
-    if (prime_blocks_ > 4 && frames_ - calm_since_ > (uint64_t)out_rate * 60) {
+    if (prime_blocks_ > 8 && frames_ - calm_since_ > (uint64_t)out_rate * 60) {
         prime_blocks_ /= 2;
         calm_since_ = frames_;
     }

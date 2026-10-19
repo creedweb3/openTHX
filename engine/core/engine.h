@@ -62,6 +62,9 @@ struct AppPipe {
     // Capture watchdog: when this capture last brought a non-zero sample, and
     // when it was opened.
     uint64_t last_sound = 0, opened_at = 0;
+    // The THX instance came from Engine::parked_, already started with this
+    // many channels (0: a new instance, started at the first sound).
+    int parked_channels = 0;
 
     AppPipe() = default;
     AppPipe(const AppPipe &) = delete;
@@ -150,6 +153,15 @@ private:
     // Capture watchdog: apps whose silent capture was replaced in this silence
     // (one try per silence; cleared once sound comes back).
     std::map<uint32_t, uint64_t> rebuilt_at_;
+    // Started THX instances of apps whose pipe closed in the last 30 s (the
+    // output went to real THX, the app paused), by exe: taken back when the
+    // app plays again, so no new start holds up the audio.
+    struct Parked {
+        std::unique_ptr<ThxBackend> thx;
+        int channels = 0;
+        uint64_t at = 0;
+    };
+    std::map<std::string, Parked> parked_;
     uint64_t last_razer_check_ = 0;
     // Speaker test: a pipe without capture, fed in real time with test sounds
     // and processed like an app in THX Spatial Audio mode (Razer plays its

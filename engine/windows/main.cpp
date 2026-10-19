@@ -117,6 +117,11 @@ struct Stream {
     std::vector<float> fifo;  // interleaved, 2 channels for render streams
     bool primed = false;
     bool ran_dry = false;  // the last write before an underrun: the next start fades in
+    // Blocks queued before playing (re)starts: 8 (80 ms, the user's choice),
+    // so audio arriving unevenly (as while apps' streams move to the cable
+    // after a mode switch) builds a cushion instead of chopping 20 ms on, a
+    // gap, 20 ms on ("chi chi chi").
+    int prime_blocks = 8;
     bool lost = false;  // device gone (sleep, Bluetooth reconnect, audio restart)
 };
 
@@ -195,10 +200,10 @@ bool feed(Stream &s) {
     }
     UINT32 room = s.buffer_frames - pad;
     UINT32 have = (UINT32)(s.fifo.size() / 2);
-    // Start (and restart after running dry) with 20 ms queued, so one late
-    // capture packet does not starve the device.
+    // Start (and restart after running dry) with prime_blocks queued, so late
+    // capture packets do not starve the device.
     bool resumed = false;
-    if (!s.primed && have >= (UINT32)kBlock * 2) {
+    if (!s.primed && have >= (UINT32)kBlock * s.prime_blocks) {
         s.primed = true;
         resumed = s.ran_dry;
         s.ran_dry = false;
@@ -274,8 +279,28 @@ std::wstring device_id(IMMDevice *dev) {
 }
 
 bool set_default_output(const std::wstring &id) {
+    if (id.empty()) return false;
+    // Already the default for both roles: nothing to do. Setting it again
+    // makes Windows re-route every app's stream (a gap, an audible "chi" on
+    // each click of a mode that is already on).
+    {
+        IMMDeviceEnumerator *en = nullptr;
+        bool same = false;
+        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&en))) {
+            same = true;
+            for (ERole role : {eConsole, eMultimedia}) {
+                IMMDevice *d = nullptr;
+                LPWSTR cur = nullptr;
+                if (FAILED(en->GetDefaultAudioEndpoint(eRender, role, &d)) || FAILED(d->GetId(&cur)) || id != cur) same = false;
+                if (cur) CoTaskMemFree(cur);
+                if (d) d->Release();
+            }
+            en->Release();
+        }
+        if (same) return true;
+    }
     IPolicyConfig *pc = nullptr;
-    if (id.empty() || FAILED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL, IID_IPolicyConfig, (void **)&pc))) return false;
+    if (FAILED(CoCreateInstance(CLSID_PolicyConfigClient, nullptr, CLSCTX_ALL, IID_IPolicyConfig, (void **)&pc))) return false;
     bool ok = SUCCEEDED(pc->SetDefaultEndpoint(id.c_str(), eConsole)) && SUCCEEDED(pc->SetDefaultEndpoint(id.c_str(), eMultimedia));
     pc->Release();
     return ok;
@@ -929,7 +954,7 @@ int main(int argc, char **argv) {
             if (line == "quit") quit = true;
     });
 
-    const size_t max_queue = (size_t)kBlock * 2 * 10;  // > 100 ms queued: the clocks drifted apart
+    const size_t max_queue = (size_t)kBlock * 2 * 20;  // > 200 ms queued (the cushion is 80): the clocks drifted apart
     HANDLE no_output = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // waited on while no device is open
     // Razer's service pulses this on every output-device change (SetVirtAudDeviceId),
     // so a pick in Razer's app wakes the loop at once instead of at the next poll.
@@ -1055,6 +1080,7 @@ int main(int argc, char **argv) {
         }
         if (w == WAIT_OBJECT_0 && hp->ren.client) {
             if (!feed(hp->ren)) {
+                if (getenv("OPENTHX_DUMP")) fprintf(stderr, "openthx: %llu ms: underrun\n", (unsigned long long)now_ms());
                 std::lock_guard<std::mutex> g(st.lock);
                 st.underruns++;
             }
@@ -1106,7 +1132,7 @@ int main(int argc, char **argv) {
             }
         });
         if (hp->ren.fifo.size() > max_queue) {
-            hp->ren.fifo.erase(hp->ren.fifo.begin(), hp->ren.fifo.end() - (size_t)kBlock * 2 * 2);
+            hp->ren.fifo.erase(hp->ren.fifo.begin(), hp->ren.fifo.end() - (size_t)kBlock * 2 * hp->ren.prime_blocks);  // back to the cushion
             std::lock_guard<std::mutex> g(st.lock);
             st.glitches++;  // audio dropped: the clocks drifted apart
         }

@@ -35,6 +35,30 @@ int main(int argc, char **argv) {
         printf("%-28s rms %.1f dB\n", tag, 10 * log10(acc / n + 1e-12));
     };
     run(100, "before edit");
+    if (getenv("TIMING")) {  // how long process() takes per block around a settings change (stereo <-> spatial)
+        Blob st = getenv("EDIT_STREAM") ? rd(getenv("EDIT_STREAM")) : d;
+        LARGE_INTEGER fq, t0, t1;
+        QueryPerformanceFrequency(&fq);
+        static double ph = 0;
+        for (int round = 0; round < 6; round++) {
+            thx.set_settings(round % 2 ? s : st, d, c);
+            double worst = 0, total = 0;
+            for (int b = 0; b < 30; b++) {
+                for (int f = 0; f < 480; f++) { float v = 0.3f * sinf(ph); ph += 2 * 3.14159265 * 440 / 48000; in[f*2] = in[f*2+1] = v; }
+                QueryPerformanceCounter(&t0);
+                thx.process(in.data(), out.data());
+                QueryPerformanceCounter(&t1);
+                double ms = (t1.QuadPart - t0.QuadPart) * 1000.0 / fq.QuadPart;
+                worst = std::max(worst, ms);
+                total += ms;
+                if (b < 3) printf("  block %d after switch: %.2f ms\n", b, ms);
+                Sleep(10);
+            }
+            printf("switch %d to %s: worst %.2f ms, mean %.2f ms per 10 ms block\n", round, round % 2 ? "spatial" : "stereo", worst, total / 30);
+        }
+        thx.stop();
+        return 0;
+    }
     if (const char *z = getenv("RANGE")) {  // one edit to this distance (0..1), e.g. 0: the slider at its end
         float r = (float)atof(z);
         // ONLY=stream / ONLY=device: change the distance in that blob alone (which one THX reads).

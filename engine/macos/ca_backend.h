@@ -117,7 +117,7 @@ private:
     std::atomic<bool> playing_{false}, in_play_{false};
     std::vector<float> play_, scratch_;
     bool primed_ = false;
-    int prime_blocks_ = 4;  // blocks queued before playing: 40 ms, doubled after an underrun up to 160 ms
+    int prime_blocks_ = 8;  // blocks queued before playing: 80 ms (as on Windows and Linux), doubled after an underrun up to 160 ms
     uint64_t frames_ = 0, short_at_ = 0, calm_since_ = 0;
     std::atomic<float> hp_peak_{0}, hp_mean_sq_{0};
 };
