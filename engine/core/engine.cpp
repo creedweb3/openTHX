@@ -406,7 +406,23 @@ void Engine::apply_control() {
     {
         std::lock_guard<std::mutex> g(st.lock);
         mode = st.mode;
+        // The app whose settings the UI shows and edits: the platform's pick
+        // (Windows: the loudest session) if it plays through openTHX and makes
+        // sound, else the app playing loudest here. Linux and macOS have no
+        // pick of their own, so without this an edit reached no app.
         focus = st.app_name;
+        auto peak = [&](const std::string &exe) {
+            auto k = st.app_peaks.find(exe);
+            return k == st.app_peaks.end() ? 0.0f : k->second;
+        };
+        bool focus_plays = std::any_of(pipes.begin(), pipes.end(), [&](auto &p) { return p.get() != test_pipe_ && p->exe == focus; }) &&
+                           peak(focus) > 0.0005f;
+        if (!focus_plays) {
+            float best = -1;
+            for (auto &p : pipes)
+                if (p.get() != test_pipe_ && peak(p->exe) > best) best = peak(p->exe), focus = p->exe;
+            if (best >= 0) st.app_name = focus;
+        }
         change.swap(st.pending_profile);
         if (st.pending_blobs) {
             blobs = true;
@@ -425,7 +441,9 @@ void Engine::apply_control() {
     if (blobs) {
         // Edits from the app: the device settings apply to every app; the
         // stream settings to the app shown and every app sharing its file.
+        bool device_changed = false;
         if (!next_device.empty()) {
+            device_changed = next_device != device_;
             device_ = next_device;
             write_file(profile_path("device"), device_);
         }
@@ -443,7 +461,19 @@ void Engine::apply_control() {
                 queue_settings(*p, next_stream, device_, comm_, 250);
                 p->settings_key = "edited";
             } else {
-                apply_settings(*p);
+                // The other apps keep their own stream settings; a changed
+                // device (calibration: distance, angles, speaker volumes)
+                // reaches them too, after the same rest.
+                if (device_changed && p.get() != test_pipe_ && p->settings_key != "edited") {
+                    Blob s, d, c;
+                    std::string spath, key;
+                    settings_for(p->exe, s, spath, key, d, c);
+                    p->settings_key = key;
+                    p->stream_path = spath;
+                    queue_settings(*p, s, d, c, 250);
+                } else {
+                    apply_settings(*p);
+                }
             }
         }
         std::lock_guard<std::mutex> g(st.lock);

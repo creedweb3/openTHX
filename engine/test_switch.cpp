@@ -142,7 +142,7 @@ int main(int argc, char **argv) {
                 eng.st.next_device = with_range(dev, r / 100.0f);
                 eng.st.next_comm = comm;
                 eng.st.next_name = "THX Spatial Audio";
-                eng.st.app_name = "music.exe";
+                eng.st.app_name = getenv("FOCUS") ? getenv("FOCUS") : "music.exe";  // "": Linux/macOS (no pick); another exe: a wrong pick
                 eng.st.pending_blobs = true;
                 r = r - 3 < to && r > to ? to : r - 3;
             }

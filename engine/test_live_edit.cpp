@@ -37,7 +37,10 @@ int main(int argc, char **argv) {
     run(100, "before edit");
     if (const char *z = getenv("RANGE")) {  // one edit to this distance (0..1), e.g. 0: the slider at its end
         float r = (float)atof(z);
-        thx.set_settings(with_range(s, r), with_range(d, r), c);
+        // ONLY=stream / ONLY=device: change the distance in that blob alone (which one THX reads).
+        const char *only = getenv("ONLY");
+        bool in_s = !only || !strcmp(only, "stream"), in_d = !only || !strcmp(only, "device");
+        thx.set_settings(in_s ? with_range(s, r) : s, in_d ? with_range(d, r) : d, c);
         for (int i = 0; i < 8; i++) run(50, "after edit, next 0.5 s");
         thx.set_settings(with_range(s, 0.53f), with_range(d, 0.53f), c);
         run(100, "after edit back to 53");
