@@ -90,9 +90,6 @@ public:
     void process(const float *in, float *out) override;
     void stop() override;
     void set_enabled(bool on) override;
-    // START is already asynchronous with an async host; these ask whether it has finished.
-    bool ready() override;
-    bool failed() override;
 
     uint16_t id() const { return id_; }
     int channels() const { return channels_; }
