@@ -140,3 +140,34 @@ reports its process as "playing to a device", so the API works; the
 capture itself gets checked on the first real Mac. Plan: build M1 and M2
 against the tap API, with the virtual-device fallback (BlackHole) as the
 path that runners can exercise end to end.
+
+## Result of M1/M2 so far (2026-10-19): engine live on the runners, spatial grid fixed, VM audio dead
+
+- engine/macos (CoreAudio backend, `--capture tap|mix`) builds on macOS 14
+  and 15 and ran live on GitHub's runners end to end (BlackHole 16ch as the
+  virtual device, BlackHole 2ch as the headphones, ca_play / ca_record /
+  c2.sh). Stereo: bit-identical to the Windows render, both runners,
+  with START waited for or not. THX's own input equalled the source and
+  its output the render.
+- Spatial differed from the second block on. Cause: the capture's
+  480-frame grid began at an arbitrary point of the device clock, 228 or
+  324 frames off the offline render's blocks; Stereo is block-agnostic,
+  THX Spatial Audio is not. Fixed (1ce7bb6): an app's blocks start at its
+  first non-silent sample, as the Windows capture sees it. Not yet
+  verified live: GitHub's macOS minutes ran out that day.
+- Not the cause, each ruled out by a run: blocks queued while the host
+  starts (0, 2 or 18 queued render identically offline), the async START,
+  10 ms pacing (the paced offline render is exact), settings re-applied
+  (none logged).
+- OSX-KVM VM (macOS 14.8.9, QEMU Skylake with AVX, nested KVM under
+  Hyper-V): engine and tools build; the DLL under Wine is byte-exact there
+  too (L0 8/8, L1 passing, XCR0 7 so with AVX), which closes the CPU-path
+  question for Intel as well. But its virtual audio never runs: BlackHole
+  loops silence even for afplay, afplay never reaches "playing to a
+  device", AudioQueueStart fails at times; no consent prompt ever appears.
+  So no live test is possible in that VM. Homebrew refuses Intel Macs now;
+  setup.sh's Wine and prefix steps work by hand (Gcenx tarball).
+- Still to do: verify the grid fix live (runners once minutes allow, or a
+  real Mac), the per-app tap on a real Mac with the consent click, a
+  macOS branch in setup_check.dart, the engine exiting 0 on quit for the
+  LaunchAgent, installers (.dmg from make_dmg.sh).
