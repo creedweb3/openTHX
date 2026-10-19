@@ -8,8 +8,16 @@ on:
   workflow_dispatch:
 jobs:
   app:
-    runs-on: macos-14
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -34,5 +42,5 @@ jobs:
         run: ditto -c -k --keepParent openthx.app openthx-macos.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: openthx-macos
+          name: openthx-macos-${{ matrix.arch }}
           path: app/build/macos/Build/Products/Release/openthx-macos.zip
