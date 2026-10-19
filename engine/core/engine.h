@@ -46,6 +46,19 @@ struct AppPipe {
     bool failed = false;
     FILE *dump_in = nullptr, *dump_out = nullptr;  // OPENTHX_DUMP debugging
 
+    // Switch smoothing (Engine::mix). New settings are not swapped into a
+    // playing THX instance at once (THX jumps, a "chirp"): the app fades
+    // out, the settings apply, a short hold lets THX's worker take them, and
+    // it fades back in. Spatial off crossfades between THX and the dry sound.
+    float level = 1;           // this app's switch gain now (0..1)
+    float wet = 1;             // 1: THX's output, 0: the dry sound (spatial off)
+    bool has_next = false;     // settings waiting to be applied
+    Blob next_s, next_d, next_c;
+    uint64_t next_at = 0;      // not before (edits wait until the slider rests)
+    int hold = 0;              // blocks to stay silent after applying
+    bool closing = false;      // fading out before the pipe is closed
+    uint64_t closing_since = 0;
+
     AppPipe() = default;
     AppPipe(const AppPipe &) = delete;
     virtual ~AppPipe() {
@@ -112,6 +125,12 @@ private:
     bool razer_settings(const std::string &app, Blob &s, Blob &d, Blob &c);
     void settings_for(const std::string &exe, Blob &s, std::string &path, std::string &key, Blob &d, Blob &c);
     void apply_settings(AppPipe &p);
+    // New settings for a pipe: at once while it is silent (or in tests),
+    // otherwise faded (see AppPipe::level); not before `delay_ms` from now.
+    void queue_settings(AppPipe &p, const Blob &s, const Blob &d, const Blob &c, uint64_t delay_ms = 0);
+    // Gain of `p` for this block (fade out / apply / hold / fade in), ramped
+    // into `out` (stereo, kBlock frames).
+    void switch_envelope(AppPipe &p, std::vector<float> &out);
     bool start_pipe(const AppSession &a);
     bool start_test_pipe();
 

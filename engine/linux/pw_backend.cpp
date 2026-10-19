@@ -823,8 +823,10 @@ void PwAudio::play(uint32_t n) {
     if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
     if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
     // One block primed (docs 1.6), so a late reply from Wine is not an underrun.
+    bool resumed = false;
     if (!primed_ && have >= want + (size_t)out_block * 2) {
         primed_ = true;
+        resumed = short_at_ != 0;
         // Audio back within 200 ms of running short: the worker was late
         // (not an app that stopped).
         if (short_at_ && frames_ - short_at_ < (uint64_t)out_rate / 5) underruns.fetch_add(1, std::memory_order_relaxed);
@@ -838,6 +840,23 @@ void PwAudio::play(uint32_t n) {
     // what there is, then silence, and prime again.
     size_t got = primed_ ? out.pop(play_.data(), want) : 0;
     std::fill(play_.begin() + got, play_.begin() + want, 0.0f);
+    // Soft edges (5 ms): the last frames before running short fade out, the
+    // first after priming again fade in, so a late worker is a gap, not a click.
+    const size_t edge = std::min<size_t>(240, n);
+    if (primed_ && got < want) {
+        size_t frames = got / 2, k = std::min(edge, frames);
+        for (size_t f = 0; f < k; f++) {
+            float g = 1.0f - (float)f / k;
+            play_[(frames - k + f) * 2] *= g;
+            play_[(frames - k + f) * 2 + 1] *= g;
+        }
+    } else if (resumed) {
+        for (size_t f = 0; f < edge; f++) {
+            float g = (float)(f + 1) / edge;
+            play_[f * 2] *= g;
+            play_[f * 2 + 1] *= g;
+        }
+    }
     float peak = hp_peak_.load(std::memory_order_relaxed), ms = hp_mean_sq_.load(std::memory_order_relaxed);
     const float rate = out_rate > 0 ? (float)out_rate : 48000.0f, a = 1.0f / (3.0f * rate);
     for (uint32_t f = 0; f < n; f++) {

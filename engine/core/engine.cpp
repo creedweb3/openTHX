@@ -140,13 +140,10 @@ void Engine::settings_for(const std::string &exe, Blob &s, std::string &path, st
     path.clear();
     d = device_;
     c = comm_;
-    if (spatial_off_) {
-        std::string ignored;
-        s = razer_preset0(mode_settings(exe, effective_mode(st, exe), device_, ignored));
-        d = spatial_off_device(device_);
-        c = spatial_off_comm(comm_);
-        key = "off";
-    } else if (override_profile_ == kRazerDevice || override_profile_ == kRazerLive) {
+    // Spatial off does not change THX's settings: THX keeps running on the
+    // app's own ones and mix() crossfades to the dry sound, so switching back
+    // is smooth (no stale THX state, no settings swap).
+    if (override_profile_ == kRazerDevice || override_profile_ == kRazerLive) {
         Blob d, c;  // research/RE_SERVICE.md item 14: the pipe keeps openTHX's device/comm
         razer_settings(override_profile_ == kRazerLive ? exe : "", s, d, c);
         key = override_profile_ + ":" + std::string(s.begin(), s.end());
@@ -170,7 +167,51 @@ void Engine::apply_settings(AppPipe &p) {
     if (verbose || getenv("OPENTHX_DUMP")) fprintf(stderr, "openthx: %s: settings re-applied (%s)\n", p.exe.c_str(), key.substr(0, key.find('|')).c_str());
     p.settings_key = key;
     p.stream_path = path;
-    p.thx->set_settings(s, d, c);
+    queue_settings(p, s, d, c);
+}
+
+void Engine::queue_settings(AppPipe &p, const Blob &s, const Blob &d, const Blob &c, uint64_t delay_ms) {
+    // Not playing through THX yet (or tests, which compare the audio without
+    // fades): nothing to smooth.
+    if (!fade_on_switch_ || p.thx_channels == 0) {
+        p.thx->set_settings(s, d, c);
+        p.has_next = false;
+        return;
+    }
+    p.next_s = s;
+    p.next_d = d;
+    p.next_c = c;
+    p.has_next = true;  // a newer change replaces one still waiting: one fade for both
+    p.next_at = now_ms() + delay_ms;
+}
+
+// Fade out over 20 ms, apply the settings, hold 20 ms (THX's worker takes
+// them in), fade in over 20 ms. One block is 10 ms.
+void Engine::switch_envelope(AppPipe &p, std::vector<float> &out) {
+    constexpr float kStep = 1.0f / (2 * kBlock);  // per frame: 0 to 1 in 20 ms
+    const float from = p.level;
+    float to = from;
+    bool fade_out = p.closing || (p.has_next && now_ms() >= p.next_at);
+    if (fade_out) {
+        to = std::max(0.0f, from - kStep * kBlock);
+        if (to == 0.0f && p.has_next && !p.closing) {
+            p.thx->set_settings(p.next_s, p.next_d, p.next_c);
+            p.has_next = false;
+            p.hold = 2;
+        }
+    } else if (p.hold > 0) {
+        p.hold--;
+        to = 0.0f;
+    } else {
+        to = std::min(1.0f, from + kStep * kBlock);
+    }
+    p.level = to;
+    if (from == 1.0f && to == 1.0f) return;  // the usual case: untouched, bit for bit
+    for (int f = 0; f < kBlock; f++) {
+        float g = from + (to - from) * (f + 1) / kBlock;
+        out[f * 2] *= g;
+        out[f * 2 + 1] *= g;
+    }
 }
 
 bool Engine::start_pipe(const AppSession &a) {
@@ -192,6 +233,7 @@ bool Engine::start_pipe(const AppSession &a) {
     if (!p->thx->load()) return false;
     p->thx->set_settings(s, d, c);
     p->last_data = now_ms();
+    p->wet = spatial_off_ ? 0.0f : 1.0f;
     fprintf(stderr, "openthx: %s (pid %lu) playing (THX loaded in %llu ms)\n", a.exe.c_str(), (unsigned long)a.pid,
             (unsigned long long)(now_ms() - t0));
     pipes.push_back(std::move(p));
@@ -217,12 +259,13 @@ bool Engine::start_test_pipe() {
 
 void Engine::on_output_mode() {
     std::lock_guard<std::mutex> g(st.lock);
-    if (fade_on_switch_ && !prev_mode_.empty() && st.mode != prev_mode_ && st.mode == "openthx") fade_ = 0.0f;  // switched to openTHX
+    // Switched to openTHX from elsewhere (real THX, another device): the apps'
+    // pipes start fresh, so fade in. From spatial off nothing restarts: the
+    // pipes crossfade (mix), and a master fade would cut the sound to 0.
+    if (fade_on_switch_ && !prev_mode_.empty() && st.mode != prev_mode_ && st.mode == "openthx" && prev_mode_ != "bypass")
+        fade_ = 0.0f;
     prev_mode_ = st.mode;
-    if ((st.mode == "bypass") != spatial_off_) {
-        spatial_off_ = st.mode == "bypass";
-        for (auto &p : pipes) apply_settings(*p);
-    }
+    spatial_off_ = st.mode == "bypass";  // mix() crossfades each pipe to it
 }
 
 // Import from Razer now, even with nothing playing.
@@ -283,6 +326,11 @@ void Engine::follow_apps(const std::vector<AppSession> &list) {
                                    }
                                    bool listed = std::any_of(list.begin(), list.end(), [&](auto &a) { return a.pid == p->pid; });
                                    bool idle = now_ms() - p->last_data > 10000;
+                                   if (!on_cable && fade_on_switch_ && p->thx_channels && listed && !idle && !p->failed) {
+                                       // Switched away while it plays: fade it out first (mix), then close.
+                                       if (!p->closing) p->closing = true, p->closing_since = now_ms();
+                                       if (p->level > 0.0f && now_ms() - p->closing_since < 100) return false;
+                                   }
                                    bool stop = !listed || idle || p->failed || !on_cable;
                                    if (stop) fprintf(stderr, "openthx: %s (pid %lu) stopped\n", p->exe.c_str(), (unsigned long)p->pid);
                                    return stop;
@@ -356,7 +404,9 @@ void Engine::apply_control() {
         if (!path.empty() && next_stream != device_) write_file(path, next_stream);
         for (auto &p : pipes) {
             if (path.empty() ? p->exe == focus : p->stream_path == path) {
-                p->thx->set_settings(next_stream, device_, comm_);
+                // A slider sends an edit every 120 ms while it moves: apply
+                // once it rests 250 ms, with one fade, not a dip per step.
+                queue_settings(*p, next_stream, device_, comm_, 250);
                 p->settings_key = "edited";
             } else {
                 apply_settings(*p);
@@ -376,7 +426,8 @@ void Engine::apply_control() {
             device_ = d;
             comm_ = c;
         }
-        for (auto &p : pipes) apply_settings(*p);
+        for (auto &p : pipes)
+            if (p->settings_key != "edited") apply_settings(*p);  // an edit from the app stays until the next pick
     }
     // What the UI shows: the settings of the app in focus.
     auto it = std::find_if(pipes.begin(), pipes.end(), [&](auto &p) { return p->exe == focus; });
@@ -497,9 +548,16 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
                     block_in_[f * 2 + 1] = block_in_[f * channels + 1];
                 }
             }
-            if (spatial_off_ && p.get() != test_pipe_) {
-                // Spatial off: nothing between the app and the headphones.
-                // Stereo is copied as is; surround gets a plain downmix.
+            // Spatial off: nothing between the app and the headphones (stereo
+            // as is, surround a plain downmix). THX keeps running meanwhile,
+            // so either way of switching is a 30 ms crossfade, not a jump.
+            const float wet_to = spatial_off_ && p.get() != test_pipe_ ? 0.0f : 1.0f;
+            const float wet_from = p->wet;
+            if (wet_from != wet_to)
+                p->wet = fade_on_switch_ ? (wet_to > wet_from ? std::min(1.0f, wet_from + 1.0f / 3) : std::max(0.0f, wet_from - 1.0f / 3))
+                                         : wet_to;
+            p->thx->process(block_in_.data(), block_out_.data());
+            if (wet_from < 1.0f || p->wet < 1.0f) {
                 const int in_ch = p->thx_channels;
                 for (int f = 0; f < kBlock; f++) {
                     const float *x = &block_in_[(size_t)f * in_ch];
@@ -509,12 +567,19 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
                         r += 0.7071f * (x[2] + x[3]) + 0.5f * x[5];
                         if (in_ch >= 8) l += 0.5f * x[6], r += 0.5f * x[7];
                     }
-                    block_out_[f * 2] = l;
-                    block_out_[f * 2 + 1] = r;
+                    if (wet_from == 0.0f && p->wet == 0.0f) {  // all dry
+                        block_out_[f * 2] = l;
+                        block_out_[f * 2 + 1] = r;
+                        continue;
+                    }
+                    // Equal-power crossfade across the block.
+                    float w = (wet_from + (p->wet - wet_from) * (f + 1) / kBlock) * 1.5707963f;
+                    float gw = sinf(w), gd = cosf(w);
+                    block_out_[f * 2] = block_out_[f * 2] * gw + l * gd;
+                    block_out_[f * 2 + 1] = block_out_[f * 2 + 1] * gw + r * gd;
                 }
-            } else {
-                p->thx->process(block_in_.data(), block_out_.data());
             }
+            switch_envelope(*p, block_out_);
             if (dump_dir_) {  // debugging: each app's THX input and output, block by block
                 if (!p->dump_in) {
                     std::string base = join(dump_dir_, p->exe + "." + std::to_string(p->pid));

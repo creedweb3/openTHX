@@ -116,6 +116,7 @@ struct Stream {
     IAudioCaptureClient *capture = nullptr;
     std::vector<float> fifo;  // interleaved, 2 channels for render streams
     bool primed = false;
+    bool ran_dry = false;  // the last write before an underrun: the next start fades in
     bool lost = false;  // device gone (sleep, Bluetooth reconnect, audio restart)
 };
 
@@ -196,15 +197,37 @@ bool feed(Stream &s) {
     UINT32 have = (UINT32)(s.fifo.size() / 2);
     // Start (and restart after running dry) with 20 ms queued, so one late
     // capture packet does not starve the device.
-    if (!s.primed && have >= (UINT32)kBlock * 2) s.primed = true;
+    bool resumed = false;
+    if (!s.primed && have >= (UINT32)kBlock * 2) {
+        s.primed = true;
+        resumed = s.ran_dry;
+        s.ran_dry = false;
+    }
     if (!s.primed) return true;
     bool ok = true;
     if (pad < (UINT32)kBlock / 2 && have < room) {
         ok = false;
         s.primed = false;
+        s.ran_dry = true;
     }
     UINT32 n = std::min(room, have);
     if (!n) return ok;
+    // Soft edges (5 ms): the last frames before running dry fade out, the
+    // first after priming again fade in, so an underrun is a gap, not a click.
+    const UINT32 edge = std::min<UINT32>(240, n);
+    if (!ok) {
+        for (UINT32 f = 0; f < edge; f++) {
+            float g = 1.0f - (float)f / edge;
+            s.fifo[(size_t)(n - edge + f) * 2] *= g;
+            s.fifo[(size_t)(n - edge + f) * 2 + 1] *= g;
+        }
+    } else if (resumed) {
+        for (UINT32 f = 0; f < edge; f++) {
+            float g = (float)(f + 1) / edge;
+            s.fifo[(size_t)f * 2] *= g;
+            s.fifo[(size_t)f * 2 + 1] *= g;
+        }
+    }
     BYTE *buf = nullptr;
     if (FAILED(s.render->GetBuffer(n, &buf))) {
         s.lost = true;
@@ -286,7 +309,8 @@ std::vector<std::string> list_razer_apps() {
     for (DWORD i = 0;; i++) {
         DWORD n = 260;
         if (RegEnumValueW(k, i, name, &n, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
-        apps.push_back(narrow(name));
+        std::string app = narrow(name);
+        if (!openthx::safe_name(app).empty()) apps.push_back(app);  // names become file names: never a path
     }
     RegCloseKey(k);
     return apps;

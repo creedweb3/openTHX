@@ -301,20 +301,48 @@ void CaAudio::render(float *dst, uint32_t n) {
     size_t want = (size_t)n * 2, have = out.size();
     if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
     if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
+    bool resumed = false;
     if (!primed_ && have >= want + (size_t)out_block * 2 * prime_blocks_) {  // enough ahead before playing
         primed_ = true;
+        resumed = short_at_ != 0;
         if (short_at_ && frames_ - short_at_ < (uint64_t)out_rate / 5) {  // the worker was late: more slack from now on
             underruns.fetch_add(1, std::memory_order_relaxed);
             prime_blocks_ = std::min(16, prime_blocks_ * 2);
+            calm_since_ = frames_;
         }
         short_at_ = 0;
     }
-    if (primed_ && have > want + (size_t)out_block * 2 * (prime_blocks_ * 5)) {  // far more queued than needed: the clocks parted
+    // A minute without underruns: give back half the extra slack (latency).
+    if (prime_blocks_ > 4 && frames_ - calm_since_ > (uint64_t)out_rate * 60) {
+        prime_blocks_ /= 2;
+        calm_since_ = frames_;
+    }
+    // Far more queued than needed (the clocks parted, or a slow moment left a
+    // backlog): back to the prime depth. Capped so a deep prime (16 blocks)
+    // cannot leave the sound up to the whole ring (0.5 s) late.
+    if (primed_ && have > want + (size_t)out_block * 2 * std::min(prime_blocks_ * 5, prime_blocks_ + 16)) {
         out.pop(nullptr, have - want - (size_t)out_block * 2 * prime_blocks_);
         glitches.fetch_add(1, std::memory_order_relaxed);
     }
     size_t got = primed_ ? out.pop(dst, want) : 0;
     std::fill(dst + got, dst + want, 0.0f);
+    // Soft edges: the last frames before an underrun fade out and the first
+    // after it fade in (5 ms), so a late worker is a gap, not a click.
+    const size_t edge = std::min<size_t>(240, n);
+    if (primed_ && got < want) {
+        size_t frames = got / 2, k = std::min(edge, frames);
+        for (size_t f = 0; f < k; f++) {
+            float g = (float)f / k;
+            dst[(frames - k + f) * 2] *= 1.0f - g;
+            dst[(frames - k + f) * 2 + 1] *= 1.0f - g;
+        }
+    } else if (resumed) {
+        for (size_t f = 0; f < edge; f++) {
+            float g = (float)(f + 1) / edge;
+            dst[f * 2] *= g;
+            dst[f * 2 + 1] *= g;
+        }
+    }
     float peak = hp_peak_.load(std::memory_order_relaxed), ms = hp_mean_sq_.load(std::memory_order_relaxed);
     const float a = 1.0f / (3.0f * out_rate);
     for (size_t i = 0; i < want; i += 2) {
