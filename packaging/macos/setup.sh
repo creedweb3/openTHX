@@ -264,7 +264,7 @@ step_wine() {
     fi
     local url='' want='' tmp tar got app
     read -r url want < <(wine_release) || true
-    note "Wine $wine_version: $url"
+    note "Wine $wine_version"
     if ((dry)); then
         note "[dry-run] download, verify SHA-256 ($want), extract, move to $wine_app, clear quarantine"
         return 0
@@ -275,6 +275,7 @@ step_wine() {
         note "from the app: $(basename "$url")"
         cp "$root/wine/$(basename "$url")" "$tar" || { rm -rf "$tmp"; die "cannot copy Wine out of the app (disk full?): free space and run setup again"; }
     else
+        note "downloading $url"
         curl -fL --proto '=https' --progress-bar -o "$tar" "$url" || { rm -rf "$tmp"; die "the Wine download failed: check the internet connection and run setup again"; }
     fi
     got=$(sha256 "$tar")
