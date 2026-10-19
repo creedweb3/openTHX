@@ -185,34 +185,30 @@ void Engine::queue_settings(AppPipe &p, const Blob &s, const Blob &d, const Blob
     p.next_at = now_ms() + delay_ms;
 }
 
-// Fade out over 10 ms, apply the settings, hold 10 ms (THX's worker takes
-// them in), fade in over 20 ms: a 40 ms dip.
+// Fade out over 20 ms, apply the settings, hold 20 ms (THX's worker takes
+// them in), fade in over 20 ms. One block is 10 ms.
 void Engine::switch_envelope(AppPipe &p, std::vector<float> &out) {
-    // In blocks of 10 ms. Measured with test_switch on the real DLL: the
-    // 10 ms hold is needed (without it THX's jump leaks into the fade-in),
-    // the fades can be this short with an S-curve and no click.
-    constexpr int kOut = 1, kHold = 1, kIn = 2;
+    constexpr float kStep = 1.0f / (2 * kBlock);  // per frame: 0 to 1 in 20 ms
     const float from = p.level;
     float to = from;
     bool fade_out = p.closing || (p.has_next && now_ms() >= p.next_at);
     if (fade_out) {
-        to = std::max(0.0f, from - 1.0f / kOut);
+        to = std::max(0.0f, from - kStep * kBlock);
         if (to == 0.0f && p.has_next && !p.closing) {
             p.thx->set_settings(p.next_s, p.next_d, p.next_c);
             p.has_next = false;
-            p.hold = kHold;
+            p.hold = 2;
         }
     } else if (p.hold > 0) {
         p.hold--;
         to = 0.0f;
     } else {
-        to = std::min(1.0f, from + 1.0f / kIn);
+        to = std::min(1.0f, from + kStep * kBlock);
     }
     p.level = to;
     if (from == 1.0f && to == 1.0f) return;  // the usual case: untouched, bit for bit
     for (int f = 0; f < kBlock; f++) {
-        float s = sinf((from + (to - from) * (f + 1) / kBlock) * 1.5707963f);
-        float g = s * s;  // S-curve: no corner where the fade starts or ends
+        float g = from + (to - from) * (f + 1) / kBlock;
         out[f * 2] *= g;
         out[f * 2 + 1] *= g;
     }
@@ -443,8 +439,8 @@ void Engine::apply_control() {
         for (auto &p : pipes) {
             if (path.empty() ? p->exe == focus : p->stream_path == path) {
                 // A slider sends an edit every 120 ms while it moves: apply
-                // once it rests 150 ms, with one fade, not a dip per step.
-                queue_settings(*p, next_stream, device_, comm_, 150);
+                // once it rests 250 ms, with one fade, not a dip per step.
+                queue_settings(*p, next_stream, device_, comm_, 250);
                 p->settings_key = "edited";
             } else {
                 apply_settings(*p);
@@ -611,10 +607,9 @@ void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
                         block_out_[f * 2 + 1] = r;
                         continue;
                     }
-                    // Raised-cosine crossfade (gains sum to 1): THX's output and
-                    // the dry sound are the same music, so the level stays even.
-                    float w = sinf((wet_from + (p->wet - wet_from) * (f + 1) / kBlock) * 1.5707963f);
-                    float gw = w * w, gd = 1.0f - gw;
+                    // Equal-power crossfade across the block.
+                    float w = (wet_from + (p->wet - wet_from) * (f + 1) / kBlock) * 1.5707963f;
+                    float gw = sinf(w), gd = cosf(w);
                     block_out_[f * 2] = block_out_[f * 2] * gw + l * gd;
                     block_out_[f * 2 + 1] = block_out_[f * 2 + 1] * gw + r * gd;
                 }
