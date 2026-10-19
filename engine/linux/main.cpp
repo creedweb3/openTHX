@@ -51,7 +51,6 @@
 
 #include "../core/control.h"
 #include "../core/util.h"
-#include "../core/volume_link.h"
 #include "../thx_mfx_resampler.h"
 #include "pw_backend.h"
 #include "thx_remote.h"
@@ -269,8 +268,6 @@ int main(int argc, char **argv) {
     std::string preferred = out_name;
     uint64_t last_device_check = 0;
     VolumeSetter volume_setter;
-    VolumeLink link;        // the headphones' volume = their bar x openTHX's (its sink's)
-    std::string linked_to;  // the headphones the link was made for
     audio.update_state(st);
     fprintf(stderr, "openthx: apps on %s -> THX -> %s, control on 127.0.0.1:%d. Type 'quit' to stop.\n", st.input_name.c_str(),
             st.output_name.c_str(), port);
@@ -372,29 +369,8 @@ int main(int argc, char **argv) {
                 std::lock_guard<std::mutex> g(st.lock);
                 volumes.swap(st.volume_requests);
             }
-            bool unmute_hp = false;
-            for (auto &[target, gain] : volumes) {
-                if (target == "device" && link.active()) {  // the headphones' volume follows below
-                    link.bar = cbrtf(gain);
-                    unmute_hp = unmute_hp || gain > 0;
-                    continue;
-                }
+            for (auto &[target, gain] : volumes)
                 for (uint32_t node : audio.volume_nodes(target)) volume_setter.set(node, cbrtf(gain), gain > 0 ? 0 : -1);
-            }
-            // openTHX's volume is the headphones' (core/volume_link.h): the mix
-            // stays at full level, the headphones get their bar x openTHX's.
-            float hw = audio.hp_level();
-            if ((mode == "openthx" || mode == "bypass") && hw >= 0) {
-                if (current != linked_to) link.reset();  // another device: its own bar
-                linked_to = current;
-                float set = link.update(hw, cbrtf(audio.gain()), now_ms());
-                if (set >= 0 || unmute_hp)
-                    for (uint32_t node : audio.volume_nodes("device")) volume_setter.set(node, set >= 0 ? set : hw, unmute_hp ? 0 : -1);
-                std::lock_guard<std::mutex> g(st.lock);
-                if (st.hp_volume > 0) st.hp_volume = link.bar;  // the bar, unless muted
-            } else {
-                link.reset();
-            }
             follow_rate();
             eng.on_output_mode();
             eng.handle_import();
@@ -431,8 +407,25 @@ int main(int argc, char **argv) {
                 }
                 o = &resampled;
             }
-            // Full level: openTHX's volume is the headphones' (VolumeLink).
-            if (!audio.out.push(o->data(), o->size())) audio.glitches++;
+            const std::vector<float> &out = *o;
+            // openTHX's sink volume (the system volume) applies to the mix;
+            // the headphones keep their own, as on Windows. Ramped across the
+            // block, so moving it makes no zipper noise.
+            static float applied = 1.0f;
+            float g = audio.gain();
+            if (g == 1.0f && applied == 1.0f) {
+                if (!audio.out.push(out.data(), out.size())) audio.glitches++;
+                return;
+            }
+            std::vector<float> v(out);
+            const size_t frames = v.size() / 2;
+            for (size_t f = 0; f < frames; f++) {
+                float k = applied + (g - applied) * (f + 1) / frames;
+                v[f * 2] *= k;
+                v[f * 2 + 1] *= k;
+            }
+            applied = g;
+            if (!audio.out.push(v.data(), v.size())) audio.glitches++;
         });
         if (stats_every <= 0) continue;
         if (woken) busy.push_back(now_us() - t0);

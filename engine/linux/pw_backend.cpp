@@ -757,19 +757,6 @@ void PwAudio::update_state(State &st) {
     st.glitches = glitches.load();
 }
 
-float PwAudio::hp_level() {
-    float level = -1;
-    pw_thread_loop_lock(loop_);
-    auto it = nodes_.find(hp_node_);
-    if (hp_node_ && it != nodes_.end() && it->second->has_props && !it->second->volumes.empty()) {
-        float sum = 0;
-        for (float x : it->second->volumes) sum += x;
-        level = cbrtf(sum / it->second->volumes.size());
-    }
-    pw_thread_loop_unlock(loop_);
-    return level;
-}
-
 std::vector<uint32_t> PwAudio::volume_nodes(const std::string &target) {
     std::vector<uint32_t> ids;
     pw_thread_loop_lock(loop_);

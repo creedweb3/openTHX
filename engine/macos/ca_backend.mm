@@ -651,21 +651,6 @@ void CaAudio::update_state(State &st) {
     st.hp_volume_db = vol > 0 ? 20 * log10f(vol) : -120;
 }
 
-float CaAudio::hp_level() {
-    if (!hp_.id) return -1;
-    float vol = 0;
-    int got = 0;
-    for (UInt32 e : {0u, 1u, 2u}) {
-        Float32 v = 0;
-        if (get_prop(hp_.id, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput, v, e)) {
-            vol += v;
-            got++;
-            if (e == 0) break;
-        }
-    }
-    return got ? vol / got : -1;
-}
-
 void CaAudio::set_hp_volume(float v) {
     if (!hp_.id) return;
     Float32 f = v;
