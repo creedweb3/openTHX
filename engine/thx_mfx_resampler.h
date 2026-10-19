@@ -54,6 +54,8 @@ public:
         avail_ = (uint32_t)(int64_t)(w - read_pos_);
     }
 
+    uint32_t available() const { return avail_; }  // input samples ready to read
+
     void pull(float *out, int n, int in_rate, int out_rate) {
         uint32_t pos = (uint32_t)(int64_t)(read_pos_ * 65536.0f);
         const float need = ((float)in_rate / (float)out_rate) * (float)n;

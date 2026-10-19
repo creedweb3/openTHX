@@ -372,21 +372,52 @@ void CaAudio::wake() {
 
 // An IO thread: the app's buffer onto its ring, on the 480-frame grid of
 // the device's sample time (as PwAudio::on_process).
-void CaAudio::on_input(Tap *t, const AudioBufferList *in, const AudioTimeStamp *when, int first_buffer) {
+void CaAudio::on_input(Tap *t, TapInput *ti, const AudioBufferList *in, const AudioTimeStamp *when, int first_buffer) {
     if (!in || (int)in->mNumberBuffers <= first_buffer) return;
     const AudioBuffer &b = in->mBuffers[first_buffer];
     int ch = (int)b.mNumberChannels;
     uint32_t n = ch ? b.mDataByteSize / (4 * ch) : 0;
-    if (!n || n * kChannels > scratch_.size()) return;
+    std::vector<float> &scratch = ti ? ti->scratch : scratch_;
+    if (!n || n * kChannels > scratch.size()) return;
     rate.store((uint32_t)sink_.rate, std::memory_order_relaxed);
     quantum.store(n, std::memory_order_relaxed);
     if (data_priority.load(std::memory_order_relaxed) < 0) data_priority.store(1);
     const float *src = (const float *)b.mData;
     for (uint32_t f = 0; f < n; f++)
-        for (int c = 0; c < kChannels; c++) scratch_[f * kChannels + c] = c < ch ? src[f * ch + c] : 0.0f;
+        for (int c = 0; c < kChannels; c++) scratch[f * kChannels + c] = c < ch ? src[f * ch + c] : 0.0f;
+    if (ti) {
+        // A device not at 48 kHz (44.1 kHz, or Bluetooth headphones in their
+        // 16 kHz call mode): the tap's audio is at the device's rate, and THX
+        // takes 48 kHz. Resampled first, or it plays too fast (48 / rate).
+        int r = ti->rate.load(std::memory_order_relaxed);
+        if (r != ti->applied) {
+            for (auto &x : ti->rs) x.init(std::max(r, 44100));  // cutoff just below the input's Nyquist
+            ti->applied = r;
+        }
+        if (r != kRate && r > 0) {
+            t->next = UINT64_MAX;  // back at 48 kHz, the grid starts again
+            for (int c = 0; c < kChannels; c++) {
+                for (uint32_t f = 0; f < n; f++) ti->chan_in[f] = scratch[f * kChannels + c];
+                ti->rs[c].push(ti->chan_in.data(), (int)n);
+            }
+            // available() is counted at push: the blocks it holds now (keeping
+            // the filter's taps), each block taking kBlock * r / 48000 inputs.
+            const float per_block = (float)kBlock * r / kRate;
+            const float have = (float)ti->rs[0].available() - ThxMfxResampler::kTaps;
+            for (int blocks = have > 0 ? (int)(have / per_block) : 0; blocks > 0; blocks--) {
+                for (int c = 0; c < kChannels; c++) {
+                    ti->rs[c].pull(ti->chan_out.data(), kBlock, r, kRate);
+                    for (int f = 0; f < kBlock; f++) ti->out[f * kChannels + c] = ti->chan_out[f];
+                }
+                if (!t->ring.push(ti->out.data(), (size_t)kBlock * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);
+            }
+            wake();
+            return;
+        }
+    }
     uint64_t pos = (uint64_t)when->mSampleTime;
     static const std::vector<float> zeros((size_t)kBlock * kChannels, 0.0f);
-    const float *data = scratch_.data();
+    const float *data = scratch.data();
     const uint32_t cycle = n;  // the whole cycle, for the next timestamp
     if (t->next == UINT64_MAX) {
         // The app's blocks start at its first sound, as the Windows capture
@@ -395,7 +426,7 @@ void CaAudio::on_input(Tap *t, const AudioBufferList *in, const AudioTimeStamp *
         uint32_t first = n;
         for (uint32_t f = 0; f < n && first == n; f++)
             for (int c = 0; c < kChannels; c++)
-                if (scratch_[f * kChannels + c] != 0.0f) {
+                if (scratch[f * kChannels + c] != 0.0f) {
                     first = f;
                     break;
                 }
@@ -430,31 +461,53 @@ bool CaAudio::make_tap(pid_t pid, AudioObjectID process, CaTap &t) {
                 fprintf(stderr, "openthx: no process tap for pid %d (audio capture permission?)\n", pid);
                 return false;
             }
-            NSDictionary *agg = @{
-                @(kAudioAggregateDeviceNameKey) : [NSString stringWithFormat:@"openthx-agg-%d", pid],
-                @(kAudioAggregateDeviceUIDKey) : [NSString stringWithFormat:@"openthx-agg-%d-%@", pid, [[NSUUID UUID] UUIDString]],
-                @(kAudioAggregateDeviceIsPrivateKey) : @YES,
-                @(kAudioAggregateDeviceTapAutoStartKey) : @YES,
-                @(kAudioAggregateDeviceMainSubDeviceKey) : uid,
-                @(kAudioAggregateDeviceSubDeviceListKey) : @[ @{@(kAudioSubDeviceUIDKey) : uid} ],
-                @(kAudioAggregateDeviceTapListKey) : @[ @{@(kAudioSubTapUIDKey) : desc.UUID.UUIDString, @(kAudioSubTapDriftCompensationKey) : @NO} ],
-            };
-            if (AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)agg, &t.aggregate) != noErr) {
+            // The tap alone, without the device as a sub-device: a sub-device
+            // brings its input streams, and opening the microphone of
+            // Bluetooth headphones (AirPods) switches them to their 16 kHz
+            // call mode. A system that refuses a tap-only aggregate gets the
+            // device as before.
+            for (int with_device = 0; with_device < 2 && !t.aggregate; with_device++) {
+                NSMutableDictionary *agg = [@{
+                    @(kAudioAggregateDeviceNameKey) : [NSString stringWithFormat:@"openthx-agg-%d", pid],
+                    @(kAudioAggregateDeviceUIDKey) : [NSString stringWithFormat:@"openthx-agg-%d-%@", pid, [[NSUUID UUID] UUIDString]],
+                    @(kAudioAggregateDeviceIsPrivateKey) : @YES,
+                    @(kAudioAggregateDeviceTapAutoStartKey) : @YES,
+                    @(kAudioAggregateDeviceTapListKey) : @[ @{@(kAudioSubTapUIDKey) : desc.UUID.UUIDString, @(kAudioSubTapDriftCompensationKey) : @NO} ],
+                } mutableCopy];
+                if (with_device) {
+                    agg[@(kAudioAggregateDeviceMainSubDeviceKey)] = uid;
+                    agg[@(kAudioAggregateDeviceSubDeviceListKey)] = @[ @{@(kAudioSubDeviceUIDKey) : uid} ];
+                }
+                if (AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)agg, &t.aggregate) != noErr) t.aggregate = 0;
+                // A sub-device's own input streams come first in the IO proc's list; the tap after them.
+                t.first_buffer = with_device ? stream_count(sink_.id, kAudioObjectPropertyScopeInput) : 0;
+            }
+            if (!t.aggregate) {
                 AudioHardwareDestroyProcessTap(t.tap_object);
                 t.tap_object = 0;
                 fprintf(stderr, "openthx: no aggregate device for pid %d\n", pid);
                 return false;
             }
         }
-        // The sub-device's own input streams come first in the IO proc's list; the tap after them.
-        t.first_buffer = stream_count(sink_.id, kAudioObjectPropertyScopeInput);
+        t.input = std::make_shared<TapInput>();
+        t.input->scratch.assign((size_t)4096 * kChannels, 0.0f);
+        t.input->chan_in.assign(4096, 0.0f);
+        t.input->chan_out.assign(kBlock, 0.0f);
+        t.input->out.assign((size_t)kBlock * kChannels, 0.0f);
+        for (auto &x : t.input->rs) x.init(44100);
+        t.input->applied = -1;  // set from the rate at the first cycle
+        Float64 agg_rate = 0;
+        if (get_prop(t.aggregate, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, agg_rate) && agg_rate > 0)
+            t.input->rate.store((int)agg_rate);
+        if ((int)agg_rate != kRate) fprintf(stderr, "openthx: pid %d is captured at %.0f Hz: resampled to %d\n", pid, agg_rate, kRate);
         Tap *raw = t.tap.get();
+        TapInput *ti = t.input.get();
         CaAudio *self = this;
         int first = t.first_buffer;
         OSStatus s = AudioDeviceCreateIOProcIDWithBlock(
             &t.proc, t.aggregate, nullptr,
             ^(const AudioTimeStamp *, const AudioBufferList *in, const AudioTimeStamp *in_time, AudioBufferList *, const AudioTimeStamp *) {
-              self->on_input(raw, in, in_time, first);
+              self->on_input(raw, ti, in, in_time, first);
             });
         if (s != noErr || AudioDeviceStart(t.aggregate, t.proc) != noErr) {
             fprintf(stderr, "openthx: the tap of pid %d does not run\n", pid);
@@ -481,7 +534,7 @@ bool CaAudio::open_mix_capture(CaTap &t) {
         ^(const AudioTimeStamp *, const AudioBufferList *in, const AudioTimeStamp *in_time, AudioBufferList *outb, const AudioTimeStamp *) {
           // Also keep the device's output silent: what apps send is read on its input.
           for (UInt32 b = 0; outb && b < outb->mNumberBuffers; b++) memset(outb->mBuffers[b].mData, 0, outb->mBuffers[b].mDataByteSize);
-          self->on_input(raw, in, in_time, 0);
+          self->on_input(raw, nullptr, in, in_time, 0);
         });
     if (s != noErr || AudioDeviceStart(sink_.id, t.proc) != noErr) {
         fprintf(stderr, "openthx: cannot read %s\n", sink_.name.c_str());
@@ -609,6 +662,17 @@ void CaAudio::close_tap(const std::shared_ptr<Tap> &t) {
 }
 
 void CaAudio::update_state(State &st) {
+    {   // Each tap's rate, kept current: Bluetooth headphones change it when they switch modes.
+        std::lock_guard<std::mutex> g(lock_);
+        for (auto &[pid, t] : taps_) {
+            Float64 r = 0;
+            if (t.input && t.aggregate && get_prop(t.aggregate, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, r) && r > 0 &&
+                (int)r != t.input->rate.load()) {
+                fprintf(stderr, "openthx: pid %u now captured at %.0f Hz\n", pid, r);
+                t.input->rate.store((int)r);
+            }
+        }
+    }
     auto outs = devices(true);
     std::vector<std::string> names;
     std::string def_name;

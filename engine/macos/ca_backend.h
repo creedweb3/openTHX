@@ -21,6 +21,7 @@
 #include "../core/engine.h"
 #include "../linux/tap.h"
 #include "../linux/thx_remote.h"
+#include "../thx_mfx_resampler.h"
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
@@ -86,7 +87,16 @@ public:
     Capture capture = Capture::tap;
 
     // IO threads call these (public for the C callbacks).
-    void on_input(Tap *t, const AudioBufferList *in, const AudioTimeStamp *when, int first_buffer);
+    // One tap's IO-thread state: its own scratch buffers (each aggregate has
+    // its own IO thread), and a resampler to 48 kHz for a device at another
+    // rate (rate: the aggregate's, kept current by update_state).
+    struct TapInput {
+        std::vector<float> scratch, chan_in, chan_out, out;
+        ThxMfxResampler rs[kChannels];
+        std::atomic<int> rate{kRate};
+        int applied = kRate;
+    };
+    void on_input(Tap *t, TapInput *ti, const AudioBufferList *in, const AudioTimeStamp *when, int first_buffer);
     void render(float *interleaved, uint32_t frames);
     void wake();
 
@@ -96,6 +106,7 @@ private:
         AudioObjectID tap_object = 0, aggregate = 0;
         AudioDeviceIOProcID proc = nullptr;
         int first_buffer = 0;  // index of the tap's buffer in the IO proc's input list
+        std::shared_ptr<TapInput> input;  // per-app taps only
     };
 
     std::vector<CaDevice> devices(bool output) const;
