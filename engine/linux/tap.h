@@ -5,6 +5,7 @@
 
 #include "../core/engine.h"
 #include "../core/util.h"
+#include "../thx_mfx_resampler.h"
 
 #include <atomic>
 #include <functional>
@@ -43,6 +44,10 @@ struct Tap {
     // the same cycle (Engine::lockstep), and an app that starts its sound on
     // the grid gives THX the same blocks as an offline run (test L4).
     uint64_t next = UINT64_MAX;
+    // Data thread: the graph's rate for the audio it last queued. Other
+    // than 48 kHz (clock.force-rate, or default.clock.rate set to 44.1 kHz)
+    // the worker resamples it to 48 kHz, or it plays at the wrong speed.
+    std::atomic<uint32_t> rate{kRate};
 };
 
 // An app pipe fed by a Tap.
@@ -53,6 +58,12 @@ struct TapPipe : AppPipe {
         if (on_close) on_close();
     }
     void drain(int channels) override;
+
+private:
+    void resample(size_t frames, int rate);
+    int applied_ = kRate;  // the rate the resamplers were set up for
+    ThxMfxResampler rs_[kChannels];
+    std::vector<float> in_, chan_in_, chan_out_;
 };
 
 }  // namespace openthx

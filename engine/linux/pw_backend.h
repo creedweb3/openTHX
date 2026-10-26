@@ -66,6 +66,10 @@ public:
     // the output side (Mode A <-> B) and changes out_rate; the worker
     // follows. False when there is no such sink.
     bool switch_output(const std::string &name);
+    // The headphones' own rate changed while they play (a Bluetooth mode
+    // switch): rebuild the output side at the new rate, as switch_output
+    // does for other headphones. Called by the worker; true when it did.
+    bool follow_output_rate();
 
     // AudioBackend. On Linux an AppSession's pid is the stream's node id:
     // every app stream gets its own THX instance.
@@ -156,8 +160,9 @@ private:
     uint32_t find_port(uint32_t node, bool output, const std::string &channel) const;
     static std::string label(const Node &n);  // what the app lists: description, else node.name
     uint32_t find_sink(const std::string &out) const;
-    int node_rate(Node &n);
+    int node_rate(uint32_t id);
     bool open_output(uint32_t id, int rate, bool connect);
+    int hp_seen_rate_ = 0;  // the headphones' own rate when the output was opened
     void close_output();
     void drop_hp_links();
     void play(uint32_t n);  // data thread: a quantum of the mix to the output ports

@@ -239,8 +239,13 @@ bool feed(Stream &s) {
         return true;
     }
     auto *out = (float *)buf;
-    for (UINT32 f = 0; f < n; f++)  // stereo source; extra output channels stay silent
+    for (UINT32 f = 0; f < n; f++) {  // stereo source; extra output channels stay silent
+        if (s.channels == 1) {  // a mono device (a headset in its call mode) gets both ears
+            out[f] = 0.5f * (s.fifo[f * 2] + s.fifo[f * 2 + 1]);
+            continue;
+        }
         for (int c = 0; c < s.channels; c++) out[f * s.channels + c] = c < 2 ? s.fifo[f * 2 + c] : 0.0f;
+    }
     s.render->ReleaseBuffer(n, 0);
     s.fifo.erase(s.fifo.begin(), s.fifo.begin() + (size_t)n * 2);
     return ok;

@@ -127,6 +127,7 @@ private:
     int wake_write_ = -1;
     std::map<uint32_t, CaTap> taps_;  // by pid (mix: pid 1)
     std::atomic<bool> playing_{false}, in_play_{false};
+    std::atomic<bool> mono_{false};  // the headphones have one output channel (AirPods in their call mode)
     std::vector<float> play_, scratch_;
     bool primed_ = false;
     int prime_blocks_ = 8;  // blocks queued before playing: 80 ms (as on Windows and Linux), doubled after an underrun up to 160 ms

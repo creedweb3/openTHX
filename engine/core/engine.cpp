@@ -433,7 +433,37 @@ bool Engine::test_busy() {
 }
 
 void Engine::drain() {
-    for (auto &p : pipes) p->drain(channels);
+    for (auto &p : pipes) {
+        size_t before = p->fifo.size();
+        p->drain(channels);
+        if (p.get() != test_pipe_ && p->fifo.size() > before) check_speed(*p, (p->fifo.size() - before) / channels);
+    }
+}
+
+// Every app's audio must reach the engine at 48 kHz. Measured over each 5 s
+// of audio arriving without a gap: another rate means a device runs at a
+// rate the backend did not account for, and the app plays too fast or too
+// slow (AirPods in their 16 kHz call mode played 3x fast on macOS).
+void Engine::check_speed(AppPipe &p, size_t frames) {
+    const uint64_t now = now_ms();
+    if (!p.speed_since || now - p.speed_last > 200) {  // the first audio, or after a gap: start over
+        p.speed_since = now;
+        p.speed_frames = 0;
+    } else {
+        p.speed_frames += frames;
+    }
+    p.speed_last = now;
+    if (now - p.speed_since < 5000) return;
+    const double hz = p.speed_frames * 1000.0 / (double)(now - p.speed_since);
+    p.speed_since = now;
+    p.speed_frames = 0;
+    if (p.speed_windows++ == 0) return;  // the first can hold audio queued before the pipe opened
+    const bool wrong = fabs(hz / kRate - 1.0) > 0.04;  // clock drift is under 0.1%; wrong rates are 8% and more
+    if (wrong && !p.speed_wrong)  // its samples play as 48 kHz ones: kRate / hz times the speed
+        fprintf(stderr, "openthx: %s: audio arrives at %.0f Hz, not %d: it plays at %.2fx speed\n", p.exe.c_str(), hz, kRate, kRate / hz);
+    else if (!wrong && p.speed_wrong)
+        fprintf(stderr, "openthx: %s: audio arrives at %d Hz again\n", p.exe.c_str(), kRate);
+    p.speed_wrong = wrong;
 }
 
 void Engine::apply_control() {

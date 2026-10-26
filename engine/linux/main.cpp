@@ -319,7 +319,7 @@ int main(int argc, char **argv) {
             uint32_t rate = audio.rate.load();
             if (rate && rate != (uint32_t)kRate && rate != warned_rate) {
                 warned_rate = rate;
-                fprintf(stderr, "openthx: the graph runs at %u Hz; openTHX needs 48000 (default.clock.rate)\n", rate);
+                fprintf(stderr, "openthx: the graph runs at %u Hz: apps are resampled to 48000 (bit-exact only at 48000)\n", rate);
             }
             uint32_t hp_rate = audio.out_graph_rate.load();
             if (hp_rate && hp_rate != (uint32_t)audio.out_rate && hp_rate != warned_hp_rate) {
@@ -392,6 +392,7 @@ int main(int argc, char **argv) {
                     sink_mute = mute;
                 }
             }
+            audio.follow_output_rate();
             follow_rate();
             eng.on_output_mode();
             eng.handle_import();

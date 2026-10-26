@@ -236,10 +236,17 @@ uint32_t PwAudio::find_sink(const std::string &out) const {
 }
 
 // The headphones' rate: their Format (none while suspended), else audio.rate.
-int PwAudio::node_rate(Node &n) {
+// Looked up again after the sync, which unlocks the loop: the node may be
+// gone by then (a Bluetooth profile switch).
+int PwAudio::node_rate(uint32_t id) {
+    auto it = nodes_.find(id);
+    if (it == nodes_.end()) return kRate;
     uint32_t ids[] = {SPA_PARAM_Props, SPA_PARAM_Format};
-    pw_node_subscribe_params((pw_node *)n.proxy, ids, 2);
+    pw_node_subscribe_params((pw_node *)it->second->proxy, ids, 2);
     sync();
+    it = nodes_.find(id);
+    if (it == nodes_.end()) return kRate;
+    Node &n = *it->second;
     int rate = n.rate ? (int)n.rate : atoi(n.props["audio.rate"].c_str());
     return rate > 0 ? rate : kRate;
 }
@@ -252,7 +259,8 @@ int PwAudio::node_rate(Node &n) {
 bool PwAudio::open_output(uint32_t id, int rate, bool connect) {
     hp_node_ = id;
     hp_name_ = nodes_[id]->name;
-    out_rate = rate > 0 ? rate : node_rate(*nodes_[id]);
+    hp_seen_rate_ = node_rate(id);
+    out_rate = rate > 0 ? rate : hp_seen_rate_;
     out_block = (int)((float)out_rate / 100.0 + 0.5);
     // Mode B: the output ports on their own filter, linked only to the
     // headphones, so it runs in their graph; force-rate makes that graph
@@ -315,19 +323,42 @@ bool PwAudio::switch_output(const std::string &name) {
     pw_thread_loop_lock(loop_);
     uint32_t id = find_sink(name);
     if (id && id != hp_node_) {
-        if (node_rate(*nodes_[id]) == out_rate) {  // same rate: only the links move, the queued mix plays on
+        const std::string name = label(*nodes_[id]), node_name = nodes_[id]->name;  // node_rate unlocks the loop
+        if (node_rate(id) == out_rate) {  // same rate: only the links move, the queued mix plays on
             drop_hp_links();
-            hp_node_ = id;
-            hp_name_ = nodes_[id]->name;
+            hp_node_ = nodes_.count(id) ? id : 0;  // gone meanwhile: reconcile finds it again by name
+            hp_name_ = node_name;
         } else {
             close_output();
             if (!open_output(id, 0, true)) fprintf(stderr, "openthx: cannot start the PipeWire output filter\n");
         }
         reconcile();
-        fprintf(stderr, "openthx: playing to %s at %d Hz\n", label(*nodes_[id]).c_str(), out_rate);
+        fprintf(stderr, "openthx: playing to %s at %d Hz\n", name.c_str(), out_rate);
     }
     pw_thread_loop_unlock(loop_);
     return id != 0;
+}
+
+// Compared with the rate seen at open_output, not with out_rate: a device
+// that keeps its own rate under Mode B's forced graph rate is not rebuilt
+// over and over.
+bool PwAudio::follow_output_rate() {
+    pw_thread_loop_lock(loop_);
+    const uint32_t id = hp_node_;
+    auto it = nodes_.find(id);
+    int now = it != nodes_.end() ? (int)it->second->rate : 0;  // their Format, kept current by the subscription
+    bool changed = now > 0 && hp_seen_rate_ > 0 && now != hp_seen_rate_;
+    if (changed) {
+        const std::string name = label(*it->second);  // open_output unlocks the loop: the node may go meanwhile
+        fprintf(stderr, "openthx: %s now runs at %d Hz, not %d\n", name.c_str(), now, hp_seen_rate_);
+        close_output();
+        if (!open_output(id, now, true)) fprintf(stderr, "openthx: cannot start the PipeWire output filter\n");
+        hp_seen_rate_ = now;
+        reconcile();
+        fprintf(stderr, "openthx: playing to %s at %d Hz\n", name.c_str(), out_rate);
+    }
+    pw_thread_loop_unlock(loop_);
+    return changed;
 }
 
 void PwAudio::stop() {
@@ -393,8 +424,10 @@ void PwAudio::on_global(uint32_t id, const char *type, const spa_dict *props) {
         n->proxy = (pw_proxy *)pw_registry_bind(registry_, id, type, PW_VERSION_NODE, 0);
         if (!n->proxy) return;
         pw_node_add_listener((pw_node *)n->proxy, &n->listener, &kNodeEvents, n.get());
-        uint32_t ids[] = {SPA_PARAM_Props};
-        pw_node_subscribe_params((pw_node *)n->proxy, ids, 1);
+        // Sinks' Format too: their rate stays known when headphones come back
+        // as a new node (follow_output_rate).
+        uint32_t ids[] = {SPA_PARAM_Props, SPA_PARAM_Format};
+        pw_node_subscribe_params((pw_node *)n->proxy, ids, cls == "Audio/Sink" ? 2 : 1);
         nodes_[id] = std::move(n);
     } else if (!strcmp(type, PW_TYPE_INTERFACE_Port)) {
         Port p;
@@ -804,13 +837,14 @@ void PwAudio::on_process(spa_io_position *pos) {
                 const float *b = (const float *)pw_filter_get_dsp_buffer(t->port[c], n);
                 for (uint32_t f = 0; f < n; f++) scratch_[f * kChannels + c] = b ? b[f] : 0.0f;
             }
-            if (t->next != pos->clock.position) {
+            if (t->next != pos->clock.position && pos->clock.rate.denom == (uint32_t)kRate) {  // resampled otherwise: no grid
                 // First audio: from the grid line before it. After a pause:
                 // what keeps the blocks already queued on the grid.
                 int64_t off = t->next == UINT64_MAX ? (int64_t)pos->clock.position : (int64_t)(pos->clock.position - t->next);
                 size_t pad = (size_t)(((off % kBlock) + kBlock) % kBlock) * kChannels;
                 if (!t->ring.push(zeros_.data(), pad)) glitches.fetch_add(1, std::memory_order_relaxed);
             }
+            t->rate.store(pos->clock.rate.denom, std::memory_order_relaxed);
             t->next = pos->clock.position + n;
             if (!t->ring.push(scratch_.data(), (size_t)n * kChannels)) glitches.fetch_add(1, std::memory_order_relaxed);  // audio lost
         }

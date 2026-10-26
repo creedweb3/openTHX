@@ -155,7 +155,7 @@ bool CaAudio::start(const std::string &out, const std::string &sink, Capture cap
         fprintf(stderr, "\n");
     }
     for (auto &d : outs)
-        if (d.name == pick && d.out_channels >= 2) hp_ = d;
+        if (d.name == pick) hp_ = d;  // devices(true) lists only devices with outputs; a mono one plays both ears
     if (hp_.id == 0) {
         fprintf(stderr, "openthx: no output device for the headphones\n");
         return false;
@@ -232,6 +232,7 @@ bool CaAudio::open_output(AudioDeviceID id, int rate_hz) {
     CaDevice d;
     device_info(id, d);
     hp_ = d;
+    mono_.store(d.out_channels == 1);
     out_rate = rate_hz > 0 ? rate_hz : (d.rate > 0 ? (int)d.rate : kRate);
     out_block = (int)((long long)kBlock * out_rate / kRate);  // as THX's MFX computes it (10 ms)
     AudioStreamBasicDescription fmt = {};
@@ -345,10 +346,12 @@ void CaAudio::render(float *dst, uint32_t n) {
     }
     float peak = hp_peak_.load(std::memory_order_relaxed), ms = hp_mean_sq_.load(std::memory_order_relaxed);
     const float a = 1.0f / (3.0f * out_rate);
+    const bool mono = mono_.load(std::memory_order_relaxed);
     for (size_t i = 0; i < want; i += 2) {
         float x = dst[i], y = dst[i + 1];
         if (!std::isfinite(x)) dst[i] = x = 0;
         if (!std::isfinite(y)) dst[i + 1] = y = 0;
+        if (mono) dst[i] = dst[i + 1] = x = y = 0.5f * (x + y);  // one channel plays: it gets both ears
         peak = std::max(peak, std::max(fabsf(x), fabsf(y)));
         ms += ((x * x + y * y) * 0.5f - ms) * a;
     }
@@ -684,6 +687,10 @@ void CaAudio::update_state(State &st) {
     for (auto &d : outs) {
         if (same_device_ || d.id != sink_.id) names.push_back(d.name);
         if (d.id == def) def_name = d.name;
+        if (d.id == hp_.id && (d.out_channels == 1) != mono_.load()) {  // Bluetooth headphones change it when they switch modes
+            fprintf(stderr, "openthx: %s now has %d output channel%s\n", d.name.c_str(), d.out_channels, d.out_channels == 1 ? "" : "s");
+            mono_.store(d.out_channels == 1);
+        }
     }
     // The headphones' own volume (scalar 0..1) and mute.
     float vol = 0;

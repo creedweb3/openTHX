@@ -65,6 +65,12 @@ struct AppPipe {
     // The THX instance came from Engine::parked_, already started with this
     // many channels (0: a new instance, started at the first sound).
     int parked_channels = 0;
+    // Speed check (Engine::check_speed): frames that arrived since
+    // speed_since, while audio kept coming.
+    uint64_t speed_since = 0, speed_last = 0;
+    size_t speed_frames = 0;
+    int speed_windows = 0;
+    bool speed_wrong = false;
 
     AppPipe() = default;
     AppPipe(const AppPipe &) = delete;
@@ -145,6 +151,7 @@ private:
     void switch_envelope(AppPipe &p, std::vector<float> &out);
     bool start_pipe(const AppSession &a);
     bool start_test_pipe();
+    void check_speed(AppPipe &p, size_t frames);
 
     AudioBackend &audio_;
     RazerSource &razer_;
