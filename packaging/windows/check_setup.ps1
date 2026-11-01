@@ -118,9 +118,15 @@ function Repair($item) {
             $lock = [IO.File]::Open($setup, 'Open', 'Read', 'Read')
             try {
                 # Only VB-Audio's own signed installer gets the admin prompt.
+                # Its EV certificate names Vincent Burel surname first
+                # ("BUREL VINCENT Entrepreneur individuel"), older ones VB-Audio.
                 $sig = Get-AuthenticodeSignature $setup
-                if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN="?(VB-Audio|Vincent Burel)') {
-                    throw "the downloaded vb-cable installer is not signed by VB-Audio ($($sig.Status)); not installing it"
+                if ($sig.Status -ne 'Valid') {
+                    throw "the downloaded vb-cable installer's signature is $($sig.Status); not installing it"
+                }
+                $signer = $sig.SignerCertificate.GetNameInfo('SimpleName', $false)
+                if ($signer -notmatch '^(VB-Audio|Vincent Burel|Burel Vincent)\b') {
+                    throw "the downloaded vb-cable installer is signed by $signer, not VB-Audio; not installing it"
                 }
                 # -i -h: VB-Audio's silent install. The UAC prompt is the admin step.
                 $p = Start-Process $setup -ArgumentList '-i', '-h' -Verb RunAs -Wait -PassThru
