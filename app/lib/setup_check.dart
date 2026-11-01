@@ -88,6 +88,7 @@ class SetupCheck {
       : Platform.isMacOS
           ? 'macos output'
           : 'default output';
+  static String get defaultOutput => _defaultOutput;
 
   /// What the default output must be for openTHX to hear the apps.
   static final _sink = Platform.isWindows

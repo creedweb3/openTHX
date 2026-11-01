@@ -965,30 +965,187 @@ class _AudioPageState extends State<AudioPage> {
   }
 }
 
-/// Why the engine is off, its last words, and a button to try again.
-class EngineOffBox extends StatelessWidget {
-  const EngineOffBox({super.key, required this.engine});
+/// Why the engine is off: the setup check's ✓ / ✗ parts beside the engine's
+/// last words (repeats folded, copyable), a fix for what is missing and a
+/// button to try again. Without [parts] where the setup check is shown anyway.
+class EngineOffBox extends StatefulWidget {
+  const EngineOffBox({super.key, required this.engine, this.parts = true});
 
   final EngineClient engine;
+  final bool parts;
+
+  @override
+  State<EngineOffBox> createState() => _EngineOffBoxState();
+}
+
+class _EngineOffBoxState extends State<EngineOffBox> {
+  late final setup = SetupCheck(widget.engine);
+  List<SetupItem>? items;
+  bool busy = false, copied = false;
+  Timer? _copiedTimer;
+
+  /// Engine log lines that say what went wrong.
+  static final _bad = RegExp(r'not found|fail|error|cannot|could not|missing', caseSensitive: false);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.parts) _check();
+  }
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
+  // The engine's own item can only say "engine not running" here.
+  static List<SetupItem> _parts(List<SetupItem> all) => all.where((i) => i.name != SetupCheck.defaultOutput).toList();
+
+  Future<void> _check() async {
+    setState(() => busy = true);
+    final r = await setup.check();
+    if (mounted) {
+      setState(() {
+        items = _parts(r);
+        busy = false;
+      });
+    }
+  }
+
+  Future<void> _fix() async {
+    final todo = items!.where((i) => !i.ok && i.fix.isNotEmpty).toList();
+    final needs = {for (final i in todo) ...i.needs};
+    if (needs.isNotEmpty && await showDialog<bool>(context: context, builder: (_) => _FixDialog(items: todo, needs: needs)) != true) return;
+    setState(() => busy = true);
+    final r = await setup.fix(items!);
+    if (mounted) {
+      setState(() {
+        items = _parts(r);
+        busy = false;
+      });
+    }
+  }
+
+  /// The error, the parts and the whole log as the engine wrote it.
+  Future<void> _copy() async {
+    final e = widget.engine;
+    await Clipboard.setData(ClipboardData(text: [
+      'openthx: ${e.error ?? 'unknown error'}',
+      if (items case final list?) ...['', for (final i in list) '${i.ok ? '✓' : '✗'} ${i.name}  ${i.detail}'.trimRight()],
+      '',
+      ...e.engineLog,
+    ].join('\n')));
+    _copiedTimer?.cancel();
+    setState(() => copied = true);
+    _copiedTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) setState(() => copied = false);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = Rice.of(context);
+    final e = widget.engine;
+    final list = items;
+    final fixable = !busy && (list?.any((i) => !i.ok && i.fix.isNotEmpty) ?? false);
+
+    // Every try prints the same lines: each distinct line once, in order.
+    final counts = <String, int>{};
+    for (final l in e.engineLog) {
+      counts[l] = (counts[l] ?? 0) + 1;
+    }
+    final tries = counts.isEmpty ? 1 : counts.values.reduce(math.min);
+    final same = tries > 1 && counts.values.every((c) => c == tries);
+
+    final parts = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Note('parts'),
+      if (list == null)
+        Note(busy ? 'checking…' : '')
+      else
+        for (final (n, i) in list.indexed)
+          DashedRow(last: n == list.length - 1, children: [
+            SizedBox(
+                width: 16, child: Text(i.ok ? '✓' : '✗', style: TextStyle(color: i.ok ? p.accent : p.warn, fontWeight: FontWeight.w700))),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(i.name, style: const TextStyle(fontSize: 12)),
+                if (!i.ok && i.detail.isNotEmpty) Text(i.detail, style: TextStyle(fontSize: 11, color: p.warn)),
+              ]),
+            ),
+            if (i.ok && i.detail.isNotEmpty)
+              Flexible(
+                child: Text(i.detail,
+                    textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: p.muted)),
+              ),
+          ]),
+    ]);
+
+    final log = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Container(
+        padding: const EdgeInsets.fromLTRB(8, 2, 2, 2),
+        decoration: BoxDecoration(color: p.box, border: Border.all(color: p.line)),
+        child: Row(children: [
+          const Expanded(child: Note('engine log')),
+          RiceButton(label: copied ? 'copied' : 'copy', quiet: true, onPressed: _copy),
+        ]),
+      ),
+      Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+            color: p.bg,
+            border: Border(left: BorderSide(color: p.line), right: BorderSide(color: p.line), bottom: BorderSide(color: p.line))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (counts.isEmpty) const Note('the engine printed nothing.'),
+          for (final (n, MapEntry(key: line, value: count)) in counts.entries.indexed)
+            Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: '${(n + 1).toString().padLeft(2, '0')}  ', style: TextStyle(color: p.muted)),
+                  TextSpan(
+                      text: line.replaceFirst(RegExp(r'^openthx:\s*'), '').toLowerCase(),
+                      style: TextStyle(color: _bad.hasMatch(line) ? p.warn : p.fg)),
+                  if (!same && count > 1) TextSpan(text: '  ×$count', style: TextStyle(color: p.muted)),
+                ]),
+                style: const TextStyle(fontSize: 12)),
+          if (same) ...[const SizedBox(height: 2), Note('↻ retried ${tries - 1} more times, same result')],
+        ]),
+      ),
+    ]);
+
     return RiceBox(
       title: 'engine',
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text((engine.error ?? 'unknown error').toLowerCase(), style: TextStyle(color: p.warn)),
-        if (engine.engineLog.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          const Note('the engine said:'),
-          for (final l in engine.engineLog) Text(l.toLowerCase(), style: TextStyle(fontSize: 12, color: p.muted)),
-        ],
-        const SizedBox(height: 10),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
-          RiceButton(label: 'start engine', selected: true, onPressed: engine.startEngine),
-          const SizedBox(width: 8),
-          const Expanded(child: Note('stops a leftover engine if one holds the port, then starts a fresh one. settings tab: check setup.')),
+          Expanded(
+            child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: '● stopped', style: TextStyle(color: p.warn)),
+                  TextSpan(text: '  ${(e.error ?? 'unknown error').toLowerCase()}', style: TextStyle(color: p.muted)),
+                ]),
+                style: const TextStyle(fontSize: 12)),
+          ),
+          if (fixable) ...[const SizedBox(width: 8), RiceButton(label: 'fix missing', selected: true, warn: true, onPressed: _fix)],
         ]),
+        const SizedBox(height: 12),
+        if (widget.parts)
+          LayoutBuilder(
+            builder: (context, c) => c.maxWidth >= 520
+                ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    SizedBox(width: 210, child: parts),
+                    const SizedBox(width: 14),
+                    Expanded(child: log),
+                  ])
+                : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [parts, const SizedBox(height: 12), log]),
+          )
+        else
+          log,
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, runSpacing: 6, children: [
+          RiceButton(label: 'start engine', selected: !fixable, onPressed: e.startEngine),
+          if (widget.parts) RiceButton(label: busy ? 'checking…' : 'check again', quiet: true, onPressed: busy ? null : _check),
+        ]),
+        const SizedBox(height: 4),
+        const Note('start engine stops a leftover engine if one holds the port, then starts a fresh one.'),
       ]),
     );
   }
@@ -1021,7 +1178,7 @@ class SettingsPage extends StatelessWidget {
     final setup = RiceBox(
       title: 'setup',
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (engine.connection == EngineConnection.failed) ...[EngineOffBox(engine: engine), const SizedBox(height: 8)],
+        if (engine.connection == EngineConnection.failed) ...[EngineOffBox(engine: engine, parts: false), const SizedBox(height: 8)],
         SetupCheckPanel(engine: engine),
       ]),
     );
