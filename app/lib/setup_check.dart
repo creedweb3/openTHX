@@ -131,8 +131,11 @@ class SetupCheck {
     return [
       st.mode == 'other'
           ? SetupItem(
-              name: _defaultOutput, ok: false, detail: '"${st.defaultOutput.toLowerCase()}", not $_sink', fix: 'make $_sink the default output')
-          : SetupItem(name: _defaultOutput, ok: true, detail: st.defaultOutput.toLowerCase()),
+              name: _defaultOutput,
+              ok: false,
+              detail: 'set to ${st.defaultOutput.toLowerCase()}, so apps skip openthx',
+              fix: 'makes $_sink your default output, so every app plays through openthx.')
+          : SetupItem(name: _defaultOutput, ok: true, detail: 'set to ${st.defaultOutput.toLowerCase()}'),
     ];
   }
 

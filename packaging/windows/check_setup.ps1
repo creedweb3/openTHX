@@ -62,44 +62,46 @@ function Test-All {
     $in = $render | Where-Object { $_.Name -like "$Cable Input (*" } | Select-Object -First 1
     $out = $capture | Where-Object { $_.Name -like "$Cable Output (*" } | Select-Object -First 1
 
-    if ($in -and $out) { Item cable 'vb-cable' $true 'cable input and cable output found' }
+    # Details and fixes read as the app shows them: lowercase, plain words.
+    # ASCII only: Windows PowerShell 5.1 reads this file as ANSI.
+    if ($in -and $out) { Item cable 'vb-cable' $true 'cable input and output are ready' }
     else {
-        Item cable 'vb-cable' $false 'not installed (no cable input/output devices)' `
-            'download vb-audio''s official installer (vb-audio.com), install it as admin; a reboot may be needed' @('download', 'admin', 'reboot')
+        Item cable 'vb-cable' $false 'not installed yet' `
+            'downloads vb-audio''s signed installer and runs it. windows asks for admin rights, and may want a restart after.' @('download', 'admin', 'reboot')
     }
 
-    if (-not $in) { Item cable71 'cable at 7.1' $false 'needs vb-cable first' 'set after vb-cable is installed' }
-    elseif ($in.Channels -eq 8) { Item cable71 'cable at 7.1' $true '8 channels' }
-    else { Item cable71 'cable at 7.1' $false "$($in.Channels) channels" 'set the cable to 7.1 (8 channels, 24-bit)' }
+    if (-not $in) { Item cable71 'cable at 7.1' $false 'waits for vb-cable' 'is set once vb-cable is installed.' }
+    elseif ($in.Channels -eq 8) { Item cable71 'cable at 7.1' $true '7.1 surround, 8 channels' }
+    else { Item cable71 'cable at 7.1' $false "$($in.Channels) channels, openthx needs 8 (7.1)" 'switches the cable to 7.1 surround (8 channels, 24-bit).' }
 
     $engine = Join-Path $Root 'engine\openthx-engine.exe'
-    if (Test-Path $engine) { Item engine 'engine' $true 'engine\openthx-engine.exe' }
-    else { Item engine 'engine' $false 'engine\openthx-engine.exe missing' }
+    if (Test-Path $engine) { Item engine 'engine' $true 'installed and ready' }
+    else { Item engine 'engine' $false 'engine\openthx-engine.exe is missing: reinstall openthx' }
 
     $dll = Join-Path $Root 'thx\RZTHXHPAPO.dll'
     $sys = Join-Path $env:WINDIR 'System32\RZTHXHPAPO.dll'
-    if ((Get-Sha $dll) -eq $dllSha) { Item dll 'thx dll' $true 'thx\RZTHXHPAPO.dll (sha-256 ok)' }
+    if ((Get-Sha $dll) -eq $dllSha) { Item dll 'thx dll' $true 'verified, sha-256 matches' }
     else {
-        $why = if (Test-Path $dll) { 'thx\RZTHXHPAPO.dll is a different build' } else { 'thx\RZTHXHPAPO.dll missing' }
-        if ((Get-Sha $sys) -eq $dllSha) { Item dll 'thx dll' $false $why 'copy it from razer thx in system32' }
-        else { Item dll 'thx dll' $false "$why; razer thx's copy is not there either" }
+        $why = if (Test-Path $dll) { 'thx\RZTHXHPAPO.dll is a different build' } else { 'thx\RZTHXHPAPO.dll is missing' }
+        if ((Get-Sha $sys) -eq $dllSha) { Item dll 'thx dll' $false $why 'copies it from razer thx (system32).' }
+        else { Item dll 'thx dll' $false "$why, and razer thx's copy isn't there either" }
     }
 
     $razer = [bool](Get-ItemProperty $razerKey -Name HP_22AD -ErrorAction SilentlyContinue)
     $missing = @('device.pb', 'spatial.pb') | Where-Object { -not (Test-Path (Join-Path $profiles $_)) }
-    if (-not $missing) { Item profiles 'profiles' $true 'device.pb and spatial.pb' }
-    elseif ($missing -notcontains 'device.pb') { Item profiles 'profiles' $false 'spatial.pb missing' 'the engine builds it from device.pb when it restarts' }
-    elseif ($razer) { Item profiles 'profiles' $false "$($missing -join ', ') missing" 'import them from razer thx' }
-    else { Item profiles 'profiles' $false "$($missing -join ', ') missing and razer thx is not installed" }
+    if (-not $missing) { Item profiles 'profiles' $true 'device and spatial profiles found' }
+    elseif ($missing -notcontains 'device.pb') { Item profiles 'profiles' $false 'spatial.pb is missing' 'the engine builds it from device.pb when it starts.' }
+    elseif ($razer) { Item profiles 'profiles' $false "$($missing -join ' and ') missing" 'imports them from razer thx.' }
+    else { Item profiles 'profiles' $false "$($missing -join ' and ') missing, and razer thx isn't installed" }
 
     $file = Join-Path $profiles 'output.txt'
     $saved = if (Test-Path $file) { "$(Get-Content -TotalCount 1 $file)".Trim() } else { '' }
     $choices = @(Get-Outputs $render)
     $match = if ($saved) { $render | Where-Object { $_.Name -like "*$saved*" } | Select-Object -First 1 }
-    if ($match) { Item output 'output device' $true $saved.ToLower() }
+    if ($match) { Item output 'output device' $true "playing to $($saved.ToLower())" }
     elseif ($choices) {
-        $why = if ($saved) { "$saved is not connected" } else { 'none chosen' }
-        Item output 'output device' $false $why "play to $($choices[0].Name)"
+        $why = if ($saved) { "$($saved.ToLower()) isn't connected" } else { 'none chosen yet' }
+        Item output 'output device' $false $why "plays to $($choices[0].Name.ToLower())."
     } else { Item output 'output device' $false 'no headphones or speakers connected' }
 }
 
@@ -181,7 +183,7 @@ if ($Fix) {
         # A driver install that went through but is not there yet: Windows
         # loads new audio drivers only after a restart.
         elseif ($repaired[$i.id] -and -not $i.ok -and $i.id -in 'cable', 'cable71') {
-            $i.detail = 'installed: restart windows, then run the check again'
+            $i.detail = 'installed, waiting for a restart'
             $i.needs = @('reboot')
         }
     }

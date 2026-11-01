@@ -815,7 +815,7 @@ class _AudioPageState extends State<AudioPage> {
     final p = Rice.of(context);
     final engine = widget.engine;
     final st = engine.status;
-    if (engine.connection == EngineConnection.failed) return EngineOffBox(engine: engine);
+    if (engine.connection == EngineConnection.failed) return SetupBox(engine: engine);
     final on = st.mode != 'bypass';
 
     final thx = RiceBox(
@@ -965,24 +965,28 @@ class _AudioPageState extends State<AudioPage> {
   }
 }
 
-/// Why the engine is off: the setup check's ✓ / ✗ parts beside the engine's
-/// last words (repeats folded, copyable), a fix for what is missing and a
-/// button to try again. Without [parts] where the setup check is shown anyway.
-class EngineOffBox extends StatefulWidget {
-  const EngineOffBox({super.key, required this.engine, this.parts = true});
+/// Everything openTHX needs, in one box: a ring and labelled segments with a
+/// part each, the selected part beside the list, every part as a tag, a fix
+/// for only what is missing and, when the engine could not start, its log in
+/// a terminal. Fixes that need admin rights, a download or a reboot are
+/// listed in one confirm first.
+class SetupBox extends StatefulWidget {
+  const SetupBox({super.key, required this.engine});
 
   final EngineClient engine;
-  final bool parts;
 
   @override
-  State<EngineOffBox> createState() => _EngineOffBoxState();
+  State<SetupBox> createState() => _SetupBoxState();
 }
 
-class _EngineOffBoxState extends State<EngineOffBox> {
+class _SetupBoxState extends State<SetupBox> {
   late final setup = SetupCheck(widget.engine);
   List<SetupItem>? items;
-  bool busy = false, copied = false;
+  bool busy = false, fixing = false, admin = false, copied = false;
+  Set<String> pending = const {};
+  String? picked;
   Timer? _copiedTimer;
+  late EngineConnection _connection = widget.engine.connection;
 
   /// Engine log lines that say what went wrong.
   static final _bad = RegExp(r'not found|fail|error|cannot|could not|missing', caseSensitive: false);
@@ -996,27 +1000,43 @@ class _EngineOffBoxState extends State<EngineOffBox> {
     return s.toLowerCase();
   }
 
+  /// A driver that is installed but not loaded yet: all it needs is a restart.
+  static bool _needsRestart(SetupItem i) => !i.ok && i.needs.length == 1 && i.needs.first == 'reboot';
+
   @override
   void initState() {
     super.initState();
-    if (widget.parts) _check();
+    checkSetupAtStart = false;
+    widget.engine.addListener(_engineChanged);
+    _check();
   }
 
   @override
   void dispose() {
+    widget.engine.removeListener(_engineChanged);
     _copiedTimer?.cancel();
     super.dispose();
   }
 
-  // The engine's own item can only say "engine not running" here.
-  static List<SetupItem> _parts(List<SetupItem> all) => all.where((i) => i.name != SetupCheck.defaultOutput).toList();
+  // The engine's own item changes when it connects or stops: check again.
+  void _engineChanged() {
+    final c = widget.engine.connection;
+    if (c == _connection) return;
+    _connection = c;
+    if (!busy && (c == EngineConnection.connected || c == EngineConnection.failed)) _check();
+  }
+
+  // Without a running engine its own item can only say "engine not running".
+  List<SetupItem> _shown(List<SetupItem> all) => widget.engine.connection == EngineConnection.connected
+      ? all
+      : all.where((i) => i.name != SetupCheck.defaultOutput).toList();
 
   Future<void> _check() async {
     setState(() => busy = true);
     final r = await setup.check();
     if (mounted) {
       setState(() {
-        items = _parts(r);
+        items = _shown(r);
         busy = false;
       });
     }
@@ -1026,24 +1046,101 @@ class _EngineOffBoxState extends State<EngineOffBox> {
     final todo = items!.where((i) => !i.ok && i.fix.isNotEmpty).toList();
     final needs = {for (final i in todo) ...i.needs};
     if (needs.isNotEmpty && await showDialog<bool>(context: context, builder: (_) => _FixDialog(items: todo, needs: needs)) != true) return;
-    setState(() => busy = true);
+    setState(() {
+      busy = fixing = true;
+      admin = needs.contains('admin');
+      pending = {for (final i in todo) i.name};
+    });
     final r = await setup.fix(items!);
     if (mounted) {
       setState(() {
-        items = _parts(r);
-        busy = false;
+        items = _shown(r);
+        busy = fixing = false;
+        pending = const {};
       });
     }
   }
 
-  /// The error, the parts and the whole log as the engine wrote it.
+  Future<void> _restart() async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => RiceDialog(title: 'restart windows', children: [
+        const Text('windows restarts in 10 seconds. save your work and close your apps first.', style: TextStyle(fontSize: 12)),
+        const SizedBox(height: 14),
+        Wrap(alignment: WrapAlignment.end, spacing: 6, runSpacing: 6, children: [
+          RiceButton(label: 'cancel', quiet: true, onPressed: () => Navigator.pop(context, false)),
+          RiceButton(label: 'restart', warn: true, selected: true, onPressed: () => Navigator.pop(context, true)),
+        ]),
+      ]),
+    );
+    if (go == true) await Process.run(EngineClient.sysTool('shutdown'), ['/r', '/t', '10']);
+  }
+
+  /// The headline, the status tag (warn: null for neutral) and one line on what to do.
+  ({String title, String pill, bool? warn, String sub}) _summary() {
+    final e = widget.engine;
+    final list = items;
+    if (list == null) return (title: 'checking…', pill: 'checking', warn: null, sub: 'looking at everything openthx needs.');
+    if (fixing) {
+      return (
+        title: pending.length == 1 ? 'setting up ${pending.first}…' : 'setting up ${pending.length} parts…',
+        pill: 'fixing',
+        warn: true,
+        sub: Platform.isLinux
+            ? 'setup runs in a terminal. close it when it is done.'
+            : Platform.isMacOS
+                ? 'setup runs in terminal and may ask for your password. press enter there when it is done.'
+                : admin
+                    ? 'windows will ask for admin rights. click yes to carry on.'
+                    : 'this takes a moment.',
+      );
+    }
+    final bad = list.where((i) => !i.ok).length;
+    final fixable = list.any((i) => !i.ok && i.fix.isNotEmpty);
+    final parts = '$bad ${bad == 1 ? 'part needs' : 'parts need'} attention';
+    if (e.connection == EngineConnection.failed) {
+      return (
+        title: bad > 0 ? parts : 'engine stopped',
+        pill: 'stopped',
+        warn: true,
+        sub: fixable ? "the engine couldn't start. fix missing sets up what it needs." : "the engine couldn't start. its log below says why.",
+      );
+    }
+    if (list.any(_needsRestart)) {
+      return (
+        title: 'almost there',
+        pill: 'restart needed',
+        warn: true,
+        sub: Platform.isWindows ? 'windows picks up new audio drivers after a restart.' : 'restart your computer to finish.',
+      );
+    }
+    if (bad > 0) {
+      return (
+        title: parts,
+        pill: 'needs setup',
+        warn: true,
+        sub: fixable
+            ? 'fix missing sets up only the parts marked ✗. nothing else is touched.'
+            : 'the ✗ parts need fixing by hand${Platform.isLinux ? ' (setup.sh prints the lines to add)' : ''}.',
+      );
+    }
+    return (
+      title: 'all ${list.length} parts ready',
+      pill: e.connection == EngineConnection.connected ? 'running' : 'ready',
+      warn: false,
+      sub: 'sound flows from your apps, through thx, to your headphones.',
+    );
+  }
+
+  /// The summary, every part and the engine's log as it wrote it.
   Future<void> _copy() async {
     final e = widget.engine;
+    final s = _summary();
     await Clipboard.setData(ClipboardData(text: [
-      'openthx: ${e.error ?? 'unknown error'}',
+      'openthx setup: ${s.title} (${s.pill})',
+      s.sub,
       if (items case final list?) ...['', for (final i in list) '${i.ok ? '✓' : '✗'} ${i.name}  ${i.detail}'.trimRight()],
-      '',
-      ...e.engineLog,
+      if (e.connection == EngineConnection.failed) ...['', 'engine: ${e.error ?? 'unknown error'}', ...e.engineLog],
     ].join('\n')));
     _copiedTimer?.cancel();
     setState(() => copied = true);
@@ -1052,14 +1149,23 @@ class _EngineOffBoxState extends State<EngineOffBox> {
     });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final p = Rice.of(context);
-    final e = widget.engine;
-    final list = items;
-    final fixable = !busy && (list?.any((i) => !i.ok && i.fix.isNotEmpty) ?? false);
+  Widget _label(RicePalette p, String text) => Padding(
+        padding: const EdgeInsets.only(top: 12, bottom: 6),
+        child: Row(children: [
+          Text(text, style: TextStyle(fontSize: 11, color: p.muted)),
+          const SizedBox(width: 8),
+          Expanded(child: CustomPaint(painter: _DashedRule(p.line), child: const SizedBox(height: 1))),
+        ]),
+      );
 
-    // Every try prints the same lines: each distinct line once, in order.
+  Widget _tap(SetupItem i, Widget child) => MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => setState(() => picked = i.name), child: child),
+      );
+
+  /// The engine's last words in a terminal: each distinct line once, in order.
+  Widget _terminal(RicePalette p) {
+    final e = widget.engine;
     final counts = <String, int>{};
     for (final l in e.engineLog) {
       counts[l] = (counts[l] ?? 0) + 1;
@@ -1067,95 +1173,230 @@ class _EngineOffBoxState extends State<EngineOffBox> {
     final tries = counts.isEmpty ? 1 : counts.values.reduce(math.min);
     final same = tries > 1 && counts.values.every((c) => c == tries);
     final root = EngineClient.findRoot();
-
-    final parts = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const Note('parts'),
-      if (list == null)
-        Note(busy ? 'checking…' : '')
-      else
-        for (final (n, i) in list.indexed)
-          DashedRow(last: n == list.length - 1, children: [
-            SizedBox(
-                width: 16, child: Text(i.ok ? '✓' : '✗', style: TextStyle(color: i.ok ? p.accent : p.warn, fontWeight: FontWeight.w700))),
-            // The detail under the name, whole: beside it, a path or a device
-            // name would be cut off or squeeze the name onto two lines.
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(i.name, style: const TextStyle(fontSize: 12)),
-                if (i.detail.isNotEmpty) Text(i.detail, style: TextStyle(fontSize: 11, color: i.ok ? p.muted : p.warn)),
-              ]),
-            ),
-          ]),
-    ]);
-
-    final log = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Container(
-        padding: const EdgeInsets.fromLTRB(8, 2, 2, 2),
-        decoration: BoxDecoration(color: p.box, border: Border.all(color: p.line)),
-        child: Row(children: [
-          const Expanded(child: Note('engine log')),
-          RiceButton(label: copied ? 'copied' : 'copy', quiet: true, onPressed: _copy),
-        ]),
-      ),
-      Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-            color: p.bg,
-            border: Border(left: BorderSide(color: p.line), right: BorderSide(color: p.line), bottom: BorderSide(color: p.line))),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (counts.isEmpty) const Note('the engine printed nothing.'),
-          for (final (n, MapEntry(key: line, value: count)) in counts.entries.indexed)
-            Text.rich(
-                TextSpan(children: [
-                  TextSpan(text: '${(n + 1).toString().padLeft(2, '0')}  ', style: TextStyle(color: p.muted)),
-                  TextSpan(
-                      text: _short(line, root),
-                      style: TextStyle(color: _bad.hasMatch(line) ? p.warn : p.fg)),
-                  if (!same && count > 1) TextSpan(text: '  ×$count', style: TextStyle(color: p.muted)),
-                ]),
-                style: const TextStyle(fontSize: 12)),
-          if (same) ...[const SizedBox(height: 2), Note('↻ retried ${tries - 1} more times, same result')],
-        ]),
-      ),
-    ]);
-
-    return RiceBox(
-      title: 'engine',
+    final prompt = TextSpan(text: 'PS openthx> ', style: TextStyle(color: p.muted));
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      decoration: BoxDecoration(color: Color.lerp(p.bg, Colors.black, 0.6), border: Border.all(color: p.line)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Expanded(
-            child: Text.rich(
-                TextSpan(children: [
-                  TextSpan(text: '● stopped', style: TextStyle(color: p.warn)),
-                  TextSpan(text: '  ${(e.error ?? 'unknown error').toLowerCase()}', style: TextStyle(color: p.muted)),
-                ]),
-                style: const TextStyle(fontSize: 12)),
-          ),
-          if (fixable) ...[const SizedBox(width: 8), RiceButton(label: 'fix missing', selected: true, warn: true, onPressed: _fix)],
-        ]),
-        const SizedBox(height: 12),
-        if (widget.parts)
-          LayoutBuilder(
-            builder: (context, c) => c.maxWidth >= 520
-                ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    SizedBox(width: 210, child: parts),
-                    const SizedBox(width: 14),
-                    Expanded(child: log),
-                  ])
-                : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [parts, const SizedBox(height: 12), log]),
-          )
-        else
-          log,
-        const SizedBox(height: 10),
-        Wrap(spacing: 8, runSpacing: 6, children: [
-          RiceButton(label: 'start engine', selected: !fixable, onPressed: e.startEngine),
-          if (widget.parts) RiceButton(label: busy ? 'checking…' : 'check again', quiet: true, onPressed: busy ? null : _check),
-        ]),
-        const SizedBox(height: 4),
-        const Note('start engine stops a leftover engine if one holds the port, then starts a fresh one.'),
+        Container(
+          padding: const EdgeInsets.fromLTRB(8, 2, 2, 2),
+          decoration: BoxDecoration(color: p.box, border: Border(bottom: BorderSide(color: p.line))),
+          child: Row(children: [
+            for (var k = 0; k < 3; k++)
+              Container(width: 9, height: 9, margin: const EdgeInsets.only(right: 5), decoration: BoxDecoration(shape: BoxShape.circle, color: p.line)),
+            Expanded(child: Text('engine log', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: p.muted))),
+            RiceButton(label: copied ? 'copied' : 'copy', quiet: true, onPressed: _copy),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(10),
+          child: Text.rich(
+              TextSpan(children: [
+                prompt,
+                const TextSpan(text: 'openthx engine\n'),
+                if (counts.isEmpty) TextSpan(text: 'the engine printed nothing.\n', style: TextStyle(color: p.muted)),
+                for (final MapEntry(key: line, value: count) in counts.entries)
+                  TextSpan(
+                      text: '${_short(line, root)}${!same && count > 1 ? '  ×$count' : ''}\n',
+                      style: TextStyle(color: _bad.hasMatch(line) ? p.warn : p.fg)),
+                if (same) TextSpan(text: '↻ tried ${tries - 1} more times, same result\n', style: TextStyle(color: p.muted)),
+                prompt,
+                WidgetSpan(alignment: PlaceholderAlignment.middle, child: Container(width: 7, height: 13, color: p.accent)),
+              ]),
+              style: const TextStyle(fontSize: 12, height: 1.6)),
+        ),
       ]),
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Rice.of(context);
+    final e = widget.engine;
+    final list = items ?? const <SetupItem>[];
+    final s = _summary();
+    final failed = e.connection == EngineConnection.failed;
+    final fixable = !busy && list.any((i) => !i.ok && i.fix.isNotEmpty);
+    final restart = !busy && list.any(_needsRestart);
+    final ready = list.where((i) => i.ok).length;
+    final sel = list.where((i) => i.name == picked).firstOrNull ?? list.where((i) => !i.ok).firstOrNull ?? list.firstOrNull;
+
+    // Red is "needs attention", including a part being fixed right now.
+    Color color(SetupItem i) => i.ok ? p.accent : p.warn;
+    String mark(SetupItem i) => i.ok ? '✓' : (fixing && pending.contains(i.name) ? '◌' : '✗');
+    String detail(SetupItem i) => fixing && pending.contains(i.name) ? 'being set up now' : i.detail;
+    final pill = switch (s.warn) { null => p.muted, true => p.warn, false => p.accent };
+
+    final meter = Row(children: [
+      SizedBox(
+        width: 64,
+        height: 64,
+        child: CustomPaint(
+          painter: _SetupRing(list.isEmpty ? [p.dim] : [for (final i in list) color(i)]),
+          child: Center(
+            child: Text.rich(TextSpan(children: [
+              TextSpan(text: items == null ? '…' : '$ready', style: TextStyle(fontSize: 16, color: ready == list.length ? p.accent : p.warn)),
+              if (items != null) TextSpan(text: '/${list.length}', style: TextStyle(fontSize: 11, color: p.muted)),
+            ])),
+          ),
+        ),
+      ),
+      const SizedBox(width: 14),
+      Expanded(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: Text(s.title, style: TextStyle(fontSize: 15, color: p.fg))),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+              decoration: BoxDecoration(border: Border.all(color: pill)),
+              child: Text('● ${s.pill}', style: TextStyle(fontSize: 11, color: pill)),
+            ),
+          ]),
+          const SizedBox(height: 4),
+          Text(s.sub, style: TextStyle(fontSize: 12, height: 1.4, color: p.muted)),
+        ]),
+      ),
+    ]);
+
+    final segments = Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (final (k, i) in list.indexed) ...[
+        if (k > 0) const SizedBox(width: 4),
+        Expanded(
+          child: _tap(
+            i,
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Container(height: 6, color: color(i)),
+              const SizedBox(height: 4),
+              Text(i.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: !i.ok ? p.warn : (i == sel ? p.fg : p.muted))),
+            ]),
+          ),
+        ),
+      ],
+    ]);
+
+    final side = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      for (final i in list)
+        _tap(
+          i,
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            decoration: BoxDecoration(
+              color: i == sel ? p.accent.withValues(alpha: 0.08) : null,
+              border: Border(left: BorderSide(color: i == sel ? color(i) : Colors.transparent, width: 2)),
+            ),
+            child: Text.rich(
+                TextSpan(children: [TextSpan(text: '${mark(i)} ', style: TextStyle(color: color(i))), TextSpan(text: i.name)]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12)),
+          ),
+        ),
+    ]);
+
+    final actions = Wrap(spacing: 6, runSpacing: 6, children: [
+      if (fixable) RiceButton(label: 'fix missing', warn: true, selected: true, onPressed: _fix),
+      if (restart && Platform.isWindows) RiceButton(label: 'restart now', selected: true, onPressed: _restart),
+      if (failed) RiceButton(label: 'start engine', selected: !fixable && !restart, onPressed: busy ? null : e.startEngine),
+      RiceButton(label: busy ? (fixing ? 'working…' : 'checking…') : 'check again', quiet: true, onPressed: busy ? null : _check),
+      RiceButton(label: copied ? 'copied' : 'copy report', quiet: true, onPressed: _copy),
+    ]);
+
+    final part = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (sel != null) ...[
+        _label(p, 'this part'),
+        Text('${mark(sel)} ${sel.name}', style: TextStyle(fontSize: 12, color: color(sel))),
+        if (detail(sel).isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(detail(sel), style: TextStyle(fontSize: 12, color: sel.ok ? p.muted : p.warn)),
+          ),
+        if (!sel.ok && sel.fix.isNotEmpty && fixable)
+          Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(color: p.warn.withValues(alpha: 0.07), border: Border(left: BorderSide(color: p.warn, width: 2))),
+            child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: 'fix missing  ', style: TextStyle(color: p.warn)),
+                  TextSpan(text: sel.fix, style: TextStyle(color: p.muted)),
+                ]),
+                style: const TextStyle(fontSize: 12, height: 1.4)),
+          ),
+      ],
+      if (list.isNotEmpty) ...[
+        _label(p, 'overall'),
+        Wrap(spacing: 4, runSpacing: 4, children: [
+          for (final i in list)
+            _tap(
+              i,
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(border: Border.all(color: i.ok ? p.line : p.warn.withValues(alpha: 0.5))),
+                child: Text('${mark(i)} ${i.name}', style: TextStyle(fontSize: 11, color: i.ok ? p.muted : p.warn)),
+              ),
+            ),
+        ]),
+      ],
+      const SizedBox(height: 12),
+      actions,
+    ]);
+
+    return RiceBox(
+      title: 'setup',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        meter,
+        if (list.isNotEmpty) ...[const SizedBox(height: 12), segments],
+        const SizedBox(height: 14),
+        CustomPaint(painter: _DashedRule(p.line), child: const SizedBox(height: 1)),
+        // The list beside the part where there is room; the segments and
+        // tags pick a part too, so narrow boxes leave the list out.
+        LayoutBuilder(
+          builder: (context, c) => c.maxWidth >= 520 && list.isNotEmpty
+              ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  SizedBox(width: 180, child: Padding(padding: const EdgeInsets.only(top: 10), child: side)),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.only(left: 12),
+                      decoration: BoxDecoration(border: Border(left: BorderSide(color: p.line))),
+                      child: part,
+                    ),
+                  ),
+                ])
+              : part,
+        ),
+        if (failed) _terminal(p),
+      ]),
+    );
+  }
+}
+
+/// The setup ring: one arc per part, a small gap between them.
+class _SetupRing extends CustomPainter {
+  _SetupRing(this.colors);
+
+  final List<Color> colors;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final n = colors.length;
+    final gap = n > 1 ? 0.12 : 0.0, sweep = 2 * math.pi / n;
+    final rect = Rect.fromCircle(center: size.center(Offset.zero), radius: size.shortestSide / 2 - 3);
+    for (final (k, c) in colors.indexed) {
+      final paint = Paint()
+        ..color = c
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 6;
+      canvas.drawArc(rect, -math.pi / 2 + k * sweep + gap / 2, sweep - gap, false, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SetupRing old) => true;
 }
 
 // ---- Settings ------------------------------------------------------------------------
@@ -1182,14 +1423,7 @@ class SettingsPage extends StatelessWidget {
         if (Platform.isWindows) ...[const SizedBox(height: 8), RestartThxButton(engine: engine)],
       ]),
     );
-    final setup = RiceBox(
-      title: 'setup',
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (engine.connection == EngineConnection.failed) ...[EngineOffBox(engine: engine, parts: false), const SizedBox(height: 8)],
-        SetupCheckPanel(engine: engine),
-      ]),
-    );
-    return Columns(left: _stack([system]), right: _stack([setup]));
+    return Columns(left: _stack([system]), right: _stack([SetupBox(engine: engine)]));
   }
 }
 
@@ -1393,106 +1627,6 @@ class _RestartThxButtonState extends State<RestartThxButton> {
   }
 }
 
-/// "check setup": a ✓ / ✗ list of everything openTHX needs on this platform,
-/// and a fix for only what is missing. Fixes that need admin rights, a
-/// download or a reboot are listed in one confirm first.
-class SetupCheckPanel extends StatefulWidget {
-  const SetupCheckPanel({super.key, required this.engine});
-
-  final EngineClient engine;
-
-  @override
-  State<SetupCheckPanel> createState() => _SetupCheckPanelState();
-}
-
-class _SetupCheckPanelState extends State<SetupCheckPanel> {
-  late final setup = SetupCheck(widget.engine);
-  List<SetupItem>? items;
-  bool busy = false, fixed = false;
-  String? message;
-
-  @override
-  void initState() {
-    super.initState();
-    if (checkSetupAtStart) {
-      checkSetupAtStart = false;
-      _check();
-    }
-  }
-
-  Future<void> _check() async {
-    setState(() {
-      busy = true;
-      fixed = false;
-      message = 'checking…';
-    });
-    final r = await setup.check();
-    if (mounted) {
-      setState(() {
-        items = r;
-        busy = false;
-        message = null;
-      });
-    }
-  }
-
-  Future<void> _fix() async {
-    final todo = items!.where((i) => !i.ok && i.fix.isNotEmpty).toList();
-    final needs = {for (final i in todo) ...i.needs};
-    if (needs.isNotEmpty && await showDialog<bool>(context: context, builder: (_) => _FixDialog(items: todo, needs: needs)) != true) return;
-    setState(() {
-      busy = true;
-      message = Platform.isLinux
-          ? 'setup runs in a terminal. close it when done.'
-          : Platform.isMacOS
-              ? 'setup runs in terminal (it may ask for your password). press enter there when it is done.'
-              : 'fixing…';
-    });
-    final r = await setup.fix(items!);
-    if (mounted) {
-      setState(() {
-        items = r;
-        busy = false;
-        fixed = true;
-        message = null;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = Rice.of(context);
-    final list = items;
-    final bad = list?.where((i) => !i.ok).toList() ?? const <SetupItem>[];
-    final fixable = bad.any((i) => i.fix.isNotEmpty);
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Wrap(spacing: 6, runSpacing: 6, children: [
-        RiceButton(label: 'check setup (${Platform.isWindows ? 'windows' : Platform.isMacOS ? 'macos' : 'linux'})', onPressed: busy ? null : _check),
-        if (fixable && !busy) RiceButton(label: 'fix missing', warn: true, onPressed: _fix),
-      ]),
-      if (list != null && !busy) ...[
-        const SizedBox(height: 6),
-        for (final i in list)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 1),
-            child: Text.rich(TextSpan(children: [
-              TextSpan(text: i.ok ? '✓ ' : '✗ ', style: TextStyle(color: i.ok ? p.accent : p.warn, fontWeight: FontWeight.w700)),
-              TextSpan(text: i.name),
-              TextSpan(text: i.detail.isEmpty ? '' : '  ${i.detail}', style: TextStyle(color: p.muted)),
-            ]), style: const TextStyle(fontSize: 12)),
-          ),
-      ],
-      const SizedBox(height: 6),
-      Note(message ??
-          switch ((list, bad.isEmpty, fixable)) {
-            (null, _, _) => 'checks everything openthx needs and fixes only what is missing.',
-            (_, true, _) => fixed ? 'all set.' : 'all set. nothing changed.',
-            (_, false, true) => 'fix missing changes only the ✗ lines.',
-            _ => 'the ✗ lines need fixing by hand${Platform.isLinux ? ' (setup.sh prints the lines to add)' : ''}.',
-          }),
-    ]);
-  }
-}
 
 /// One confirm for the fixes that need admin rights, a download or a reboot.
 class _FixDialog extends StatelessWidget {
