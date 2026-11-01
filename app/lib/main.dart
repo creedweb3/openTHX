@@ -987,6 +987,15 @@ class _EngineOffBoxState extends State<EngineOffBox> {
   /// Engine log lines that say what went wrong.
   static final _bad = RegExp(r'not found|fail|error|cannot|could not|missing', caseSensitive: false);
 
+  /// A log line as shown: no "openthx:" prefix, "dir\..\" folded away and
+  /// paths in the openTHX folder relative to it, so the usual lines fit on
+  /// one line. Copy keeps the lines as the engine wrote them.
+  static String _short(String line, String? root) {
+    var s = line.replaceFirst(RegExp(r'^openthx:\s*'), '').replaceAll(RegExp(r'[^\\/\s]+[\\/]\.\.[\\/]'), '');
+    if (root != null) s = s.replaceAll(RegExp(RegExp.escape('$root${Platform.pathSeparator}'), caseSensitive: false), '');
+    return s.toLowerCase();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1057,6 +1066,7 @@ class _EngineOffBoxState extends State<EngineOffBox> {
     }
     final tries = counts.isEmpty ? 1 : counts.values.reduce(math.min);
     final same = tries > 1 && counts.values.every((c) => c == tries);
+    final root = EngineClient.findRoot();
 
     final parts = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const Note('parts'),
@@ -1067,17 +1077,14 @@ class _EngineOffBoxState extends State<EngineOffBox> {
           DashedRow(last: n == list.length - 1, children: [
             SizedBox(
                 width: 16, child: Text(i.ok ? '✓' : '✗', style: TextStyle(color: i.ok ? p.accent : p.warn, fontWeight: FontWeight.w700))),
+            // The detail under the name, whole: beside it, a path or a device
+            // name would be cut off or squeeze the name onto two lines.
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(i.name, style: const TextStyle(fontSize: 12)),
-                if (!i.ok && i.detail.isNotEmpty) Text(i.detail, style: TextStyle(fontSize: 11, color: p.warn)),
+                if (i.detail.isNotEmpty) Text(i.detail, style: TextStyle(fontSize: 11, color: i.ok ? p.muted : p.warn)),
               ]),
             ),
-            if (i.ok && i.detail.isNotEmpty)
-              Flexible(
-                child: Text(i.detail,
-                    textAlign: TextAlign.right, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: p.muted)),
-              ),
           ]),
     ]);
 
@@ -1102,7 +1109,7 @@ class _EngineOffBoxState extends State<EngineOffBox> {
                 TextSpan(children: [
                   TextSpan(text: '${(n + 1).toString().padLeft(2, '0')}  ', style: TextStyle(color: p.muted)),
                   TextSpan(
-                      text: line.replaceFirst(RegExp(r'^openthx:\s*'), '').toLowerCase(),
+                      text: _short(line, root),
                       style: TextStyle(color: _bad.hasMatch(line) ? p.warn : p.fg)),
                   if (!same && count > 1) TextSpan(text: '  ×$count', style: TextStyle(color: p.muted)),
                 ]),
