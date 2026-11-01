@@ -99,7 +99,7 @@ class SetupCheck {
   Future<List<SetupItem>> _windows({required bool fix}) async {
     final s = script;
     if (s == null) return const [SetupItem(name: 'check script', ok: false, detail: 'packaging\\windows\\check_setup.ps1 missing')];
-    final r = await Process.run(EngineClient.sysTool('powershell'), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', s, if (fix) '-Fix']);
+    final r = await EngineClient.runPowerShell(['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', s, if (fix) '-Fix']);
     final lines = (r.stdout as String).trim().split('\n');
     try {
       final list = (jsonDecode(lines.last) as List).cast<Map<String, dynamic>>();

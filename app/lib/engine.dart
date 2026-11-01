@@ -405,6 +405,20 @@ class EngineClient extends ChangeNotifier {
     return name;
   }
 
+  /// Windows PowerShell 5.1 (System32's) with [args]. PSModulePath is left
+  /// out: an app started from PowerShell 7 inherits 7's module folders first,
+  /// and 5.1 then loads 7's Microsoft.PowerShell.Utility, where Get-FileHash
+  /// and others do not exist for it. Without the variable 5.1 uses its own.
+  static Future<ProcessResult> runPowerShell(List<String> args) => Process.run(
+        sysTool('powershell'),
+        args,
+        environment: {
+          for (final e in Platform.environment.entries)
+            if (e.key.toLowerCase() != 'psmodulepath') e.key: e.value,
+        },
+        includeParentEnvironment: false,
+      );
+
   /// The engine executable under [root], or null. On Linux a build tree has
   /// it in `engine/linux` (engine/linux/build.sh); on macOS it is always in
   /// `engine/macos` (engine/macos/build.sh, also inside the bundle).
@@ -527,7 +541,7 @@ class EngineClient extends ChangeNotifier {
           "${full ? '; Restart-Service -Name Audiosrv -Force' : ''}";
       final utf16 = Uint16List.fromList(script.codeUnits);
       final encoded = base64.encode(utf16.buffer.asUint8List());
-      final result = await Process.run(sysTool('powershell'), [
+      final result = await runPowerShell([
         '-NoProfile',
         '-Command',
         "\$p = Start-Process '${sysTool('powershell')}' -Verb RunAs -Wait -PassThru -ArgumentList "
