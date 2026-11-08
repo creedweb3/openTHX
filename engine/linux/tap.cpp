@@ -47,7 +47,10 @@ void TapPipe::drain(int channels) {
 // capture does (ca_backend.mm). In the worker, so the data thread only copies.
 void TapPipe::resample(size_t frames, int r) {
     if (r != applied_) {
-        for (auto &x : rs_) x.init(std::max(r, 44100));  // cutoff just below the input's Nyquist
+        for (auto &x : rs_) {
+            x.init(std::max(r, 44100));  // cutoff just below the input's Nyquist
+            x.normalize();               // unity gain, as the macOS capture: music near full scale does not clip
+        }
         applied_ = r;
     }
     const float per_block = (float)kBlock * r / kRate;

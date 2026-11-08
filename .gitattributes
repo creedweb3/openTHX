@@ -1,0 +1,4 @@
+# Shell scripts and the PKGBUILD run on Linux and macOS (also from this
+# Windows checkout, through WSL): always LF, whatever core.autocrlf says.
+*.sh text eol=lf
+packaging/linux/PKGBUILD text eol=lf
