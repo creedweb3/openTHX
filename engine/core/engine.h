@@ -94,6 +94,11 @@ public:
     virtual std::map<uint32_t, uint32_t> parent_pids() = 0;
     // Route the system's audio to openTHX's input, or to real THX.
     virtual void set_output(bool thx) = 0;
+    // A capture can break by handing out only zeros (macOS taps, until its
+    // audio service restarts): the engine then replaces a capture that went
+    // silent while its app plays. Elsewhere a broken capture stops sending,
+    // and the 10 s idle rule reopens it; true silence leaves it alone.
+    virtual bool captures_can_go_silent() const { return false; }
 };
 
 class Engine {

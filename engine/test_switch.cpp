@@ -44,6 +44,7 @@ struct FakeAudio : AudioBackend {
     std::unique_ptr<AppPipe> open_capture(const AppSession &, int) override { return std::make_unique<AppPipe>(); }
     std::map<uint32_t, uint32_t> parent_pids() override { return {}; }
     void set_output(bool) override {}
+    bool captures_can_go_silent() const override { return true; }  // as macOS: WATCHDOG=1 tests it
 };
 
 struct NoRazer : RazerSource {

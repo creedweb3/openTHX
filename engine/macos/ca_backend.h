@@ -64,6 +64,7 @@ public:
     std::unique_ptr<AppPipe> open_capture(const AppSession &app, int channels) override;
     std::map<uint32_t, uint32_t> parent_pids() override { return {}; }
     void set_output(bool thx) override;
+    bool captures_can_go_silent() const override { return true; }  // a tap can give only zeros until coreaudiod restarts
 
     // Worker side.
     std::vector<AppSession> apps();

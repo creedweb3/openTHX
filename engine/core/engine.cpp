@@ -345,11 +345,13 @@ void Engine::follow_apps(const std::vector<AppSession> &list) {
     // once per silence: drop the pipe, and the loop above opens a new capture
     // next time. If sound comes back, all is well; if not, the app shows
     // "no sound coming in" (also what a paused app with an open stream does).
+    // Only where captures can break that way (AudioBackend::captures_can_go_silent).
     const uint64_t now = now_ms();
     std::map<std::string, std::string> capture_state;
     std::set<uint32_t> rebuild;
+    const bool watch = audio_.captures_can_go_silent();
     for (auto &p : pipes) {
-        if (p.get() == test_pipe_) continue;
+        if (p.get() == test_pipe_ || !watch) continue;
         auto a = std::find_if(list.begin(), list.end(), [&](auto &s) { return s.pid == p->pid; });
         bool playing = on_cable && a != list.end() && a->active;
         if (p->last_sound && now - p->last_sound < 1000) rebuilt_at_.erase(p->pid);  // sound again
