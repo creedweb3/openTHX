@@ -7,7 +7,7 @@
 ; profiles\ next to itself, so the folder must stay user-writable).
 
 #define AppName "openTHX"
-#define AppVersion "0.4"
+#define AppVersion "0.5"
 #define Stage "..\..\dist\openTHX"
 
 [Setup]
