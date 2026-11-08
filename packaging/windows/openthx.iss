@@ -31,6 +31,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 
 [Tasks]
+Name: "vbcable"; Description: "Install VB-Cable if missing (required: downloaded from vb-audio.com, asks for admin once)"
 Name: "startup"; Description: "Start openTHX with Windows (the engine, in the background)"; Flags: unchecked
 
 [Files]
@@ -44,8 +45,8 @@ Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{userstartup}\{#AppName}"; Filename: "{app}\engine\openthx-engine.exe"; Parameters: "--profiles ""{app}\profiles"""; WorkingDir: "{app}"; Tasks: startup
 
 [Run]
-; Always: open the app on the settings tab and run the setup check
-; (VB-Cable, the 7.1 cable format, the THX DLL).
+; Setup itself runs during the install (CurStepChanged below). Then the app
+; opens on the settings tab and fixes what only it can (the default output).
 Filename: "{app}\openthx.exe"; Parameters: "--check-setup"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
@@ -61,6 +62,54 @@ function AppForPowerShell(Param: String): String;
 begin
   Result := ExpandConstant('{app}');
   StringChangeEx(Result, '''', '''''', True);
+end;
+
+var
+  Restart: Boolean;
+
+// The setup check (packaging\windows\check_setup.ps1), its JSON line as text.
+function RunCheck(Params: String): String;
+var
+  Res: Integer;
+  Captured: TExecOutput;
+  I: Integer;
+begin
+  Result := '';
+  if ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+       '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\packaging\windows\check_setup.ps1') + '" ' + Params,
+       ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Res, Captured) then
+    for I := 0 to GetArrayLength(Captured.StdOut) - 1 do
+      Result := Result + Captured.StdOut[I];
+end;
+
+// After the files are in place: set everything up, so the first start of the
+// app finds a working install. VB-Cable (if picked): VB-Audio's signed
+// installer, one admin prompt. Then the cable at 7.1 named "openTHX", the THX
+// DLL, the profiles and the headphones. VB-Audio asks for a restart after
+// installing the cable; when it was installed here, the finish page offers
+// one, and the app opens once at the next login to finish what needed it.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Before, After: String;
+begin
+  if (CurStep <> ssPostInstall) or WizardSilent then Exit;
+  WizardForm.StatusLabel.Caption := 'Setting up VB-Cable and THX...';
+  Before := RunCheck('');
+  if WizardIsTaskSelected('vbcable') then
+    After := RunCheck('-Fix')
+  else
+    After := RunCheck('-Fix -Only cable71,dll,profiles,output');
+  Restart := WizardIsTaskSelected('vbcable') and (Pos('"id":"cable","name":"vb-cable","ok":false', Before) > 0)
+             and (Pos('"id":"cable","name":"vb-cable","ok":true', After) > 0)
+             or (Pos('"reboot"', After) > 0);
+  if Restart then
+    RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\RunOnce', 'openTHX setup',
+                        '"' + ExpandConstant('{app}\openthx.exe') + '" --check-setup');
+end;
+
+function NeedRestart(): Boolean;
+begin
+  Result := Restart;
 end;
 
 // Uninstall keeps profiles\ (settings, EQ, calibration) unless the user says

@@ -65,7 +65,7 @@ def main():
     mic = sc.get_microphone(args.out, include_loopback=True)
     recs = {}
     try:
-        for name, device in [("real", "THX Spatial"), ("openthx", "CABLE Input (")]:
+        for name, device in [("real", "THX Spatial"), ("openthx", "(VB-Audio Virtual Cable)")]:
             set_default(device)
             time.sleep(6)  # stream moves over, and the track is > 3 s in
             with mic.recorder(samplerate=rate, channels=2) as r:
@@ -75,7 +75,7 @@ def main():
             recs[name].astype(np.float32).tofile(work / f"{name}.f32")
             # The app must really play to this path: some players keep their
             # old output after Windows' default changes.
-            on_cable, on_thx = audio_on("CABLE Input ("), audio_on("THX Spatial")
+            on_cable, on_thx = audio_on("(VB-Audio Virtual Cable)"), audio_on("THX Spatial")
             print(f"{name}: recorded (audio on cable {on_cable:.3f}, on THX Spatial {on_thx:.3f})")
             # Loopback on the THX Spatial endpoint can read silent while THX
             # plays to the headphones, so for real THX only the cable is checked.

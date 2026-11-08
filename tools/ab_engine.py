@@ -67,7 +67,7 @@ def main():
     stim = np.fromfile(args.file, np.float32).reshape(-1, args.channels)
     seconds = len(stim) / 48000 + 1.5
     previous = sc.default_speaker().name
-    A.set_default("CABLE Input (")
+    A.set_default("(VB-Audio Virtual Cable)")
     time.sleep(1.5)
     try:
         mic = sc.get_microphone("Px7 S3", include_loopback=True)

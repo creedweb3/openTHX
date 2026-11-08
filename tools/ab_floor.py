@@ -52,7 +52,7 @@ def main():
     previous = sc.default_speaker().name
     recs = {}
     try:
-        for name, device in [("real1", "THX Spatial"), ("real2", "THX Spatial"), ("openthx", "CABLE Input (")]:
+        for name, device in [("real1", "THX Spatial"), ("real2", "THX Spatial"), ("openthx", "(VB-Audio Virtual Cable)")]:
             set_default(device)
             time.sleep(2.0)
             recs[name] = record(name, stim_file, seconds, args.out, args.rate)

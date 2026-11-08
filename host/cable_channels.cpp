@@ -1,6 +1,8 @@
 // Switch VB-Cable between stereo and 7.1, so games see 7.1 speakers on
-// "CABLE Input" (as they do on Razer's THX Spatial device) and openTHX
-// captures all 8 channels from "CABLE Output".
+// the cable's input (as they do on Razer's THX Spatial device) and openTHX
+// captures all 8 channels. Also names the cable's input "openTHX" and its
+// output "openTHX Loopback", and turns off "CABLE In 16ch". The cable is
+// found by its driver's name, so it is found again after the rename.
 // Usage: cable_channels 8|2 [-32|24|2432|16]   (prints the formats before and after)
 #include <windows.h>
 #include <mmdeviceapi.h>
@@ -18,6 +20,8 @@ static const GUID kSubPcm = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa
 static const GUID kSubFloat = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 // PKEY_AudioEndpoint_PhysicalSpeakers: the speaker setup games read.
 static const PROPERTYKEY kPhysicalSpeakers = {{0x1da5d803, 0xd492, 0x4edd, {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}}, 3};
+// Every VB-Cable endpoint's name ends with its driver's.
+static const std::wstring kDriver = L"(VB-Audio Virtual Cable)";
 
 struct IPolicyConfig : IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR, WAVEFORMATEX **) = 0;
@@ -90,10 +94,33 @@ int wmain(int argc, wchar_t **argv) {
             dev->OpenPropertyStore(STGM_READ, &props);
             props->GetValue(PKEY_Device_FriendlyName, &name);
             std::wstring nm = name.pwszVal ? name.pwszVal : L"";
-            bool target = flow == eRender ? nm.rfind(L"CABLE Input (", 0) == 0 : nm.rfind(L"CABLE Output (", 0) == 0;
-            if (!target) continue;
+            if (nm.find(kDriver) == std::wstring::npos) continue;
+            if (flow == eRender && nm.rfind(L"CABLE In 16ch (", 0) == 0) {
+                // VB-Cable's second input (newer drivers, up to 16 channels).
+                // openTHX does not use it; turned off so it is not picked by
+                // mistake, as "Don't allow" does in Windows' sound settings.
+                LPWSTR id = nullptr;
+                dev->GetId(&id);
+                HRESULT hr = pc->SetEndpointVisibility(id, FALSE);
+                wprintf(L"%ls: %ls\n", nm.c_str(), SUCCEEDED(hr) ? L"turned off" : L"could not be turned off");
+                if (FAILED(hr)) failures++;
+                CoTaskMemFree(id);
+                continue;
+            }
             LPWSTR id = nullptr;
             dev->GetId(&id);
+            // The names openTHX gives the cable's two ends (Windows keeps the
+            // driver's name after them: "openTHX (VB-Audio Virtual Cable)").
+            const wchar_t *want = flow == eRender ? L"openTHX" : L"openTHX Loopback";
+            if (nm.rfind(std::wstring(want) + L" (", 0) != 0) {
+                PROPVARIANT desc;
+                PropVariantInit(&desc);
+                desc.vt = VT_LPWSTR;
+                desc.pwszVal = const_cast<wchar_t *>(want);
+                HRESULT hr = pc->SetPropertyValue(id, FALSE, PKEY_Device_DeviceDesc, &desc);
+                wprintf(L"%ls: %ls %ls\n", nm.c_str(), SUCCEEDED(hr) ? L"renamed to" : L"could not be renamed to", want);
+                if (FAILED(hr)) failures++;
+            }
             wprintf(L"before:\n");
             show(pc, id, nm.c_str());
             // The device format stays integer (what VB-Cable exposes); the

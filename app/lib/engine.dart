@@ -720,7 +720,7 @@ WantedBy=default.target
     }
   }
 
-  /// 'openthx' or 'bypass' make CABLE Input Windows' output; 'thx' (Windows
+  /// 'openthx' or 'bypass' make VB-Cable's input ("openTHX") Windows' output; 'thx' (Windows
   /// only) makes it Speakers (THX Spatial), so apps go through real THX.
   void setMode(String mode) => _send({'cmd': 'set_mode', 'mode': mode});
 

@@ -47,11 +47,18 @@ class SetupCheck {
     return null;
   }
 
-  Future<List<SetupItem>> check() => Platform.isWindows
-      ? _windows(fix: false)
-      : Platform.isMacOS
-          ? _macCheck()
-          : _linuxCheck();
+  Future<List<SetupItem>> check() async {
+    // At the app's start the engine is still connecting: wait for it, or the
+    // default output item reads "engine not running" and is not fixed.
+    for (var i = 0; i < 20 && engine.connection != EngineConnection.connected; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    return Platform.isWindows
+        ? _windows(fix: false)
+        : Platform.isMacOS
+            ? _macCheck()
+            : _linuxCheck();
+  }
 
   /// Fixes what [items] report as missing; returns the check afterwards.
   Future<List<SetupItem>> fix(List<SetupItem> items) async {
@@ -91,7 +98,7 @@ class SetupCheck {
 
   /// What the default output must be for openTHX to hear the apps.
   static final _sink = Platform.isWindows
-      ? 'cable input'
+      ? 'openthx (vb-cable)'
       : Platform.isMacOS
           ? 'the headphones openthx plays to' // the engine captures apps on them directly (no virtual device)
           : 'the openthx output';

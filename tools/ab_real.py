@@ -71,7 +71,7 @@ def main():
     previous = sc.default_speaker().name
     recs = {}
     try:
-        for name, device in (("real", "THX Spatial"), ("openthx", "CABLE Input (")):
+        for name, device in (("real", "THX Spatial"), ("openthx", "(VB-Audio Virtual Cable)")):
             A.set_default(device)
             time.sleep(2)
             recs[name] = play_and_record(player, args.file, args.channels, args.volume, seconds)

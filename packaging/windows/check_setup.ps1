@@ -13,7 +13,7 @@ param(
     [switch]$Fix,
     [string]$Only = '',  # comma-separated ids
     [string]$Root = '',
-    [string]$Cable = 'CABLE'
+    [string]$Cable = 'VB-Audio Virtual Cable'  # the driver's name, after every cable endpoint's own
 )
 $ErrorActionPreference = 'Stop'
 $onlyIds = @($Only -split ',' | Where-Object { $_ })
@@ -52,25 +52,33 @@ function Item($id, $name, $ok, $detail, $fix = '', $needs = @()) {
 
 # Headphones openTHX plays to: real devices only, the Px7 first.
 function Get-Outputs($render) {
-    $real = @($render | Where-Object { $_.Name -notlike "*$Cable*" -and $_.Name -notlike '*THX Spatial*' -and $_.Name -notlike '*Hands-Free*' })
+    $real = @($render | Where-Object { $_.Name -notlike "*VB-Audio*" -and $_.Name -notlike '*THX Spatial*' -and $_.Name -notlike '*Hands-Free*' })
     @($real | Where-Object { $_.Name -like '*Px7*' } | Sort-Object { $_.Name.Length }) + @($real | Where-Object { $_.Name -notlike '*Px7*' })
 }
 
 function Test-All {
     $render = @(Get-Endpoints 'Render')
     $capture = @(Get-Endpoints 'Capture')
-    $in = $render | Where-Object { $_.Name -like "$Cable Input (*" } | Select-Object -First 1
-    $out = $capture | Where-Object { $_.Name -like "$Cable Output (*" } | Select-Object -First 1
+    # Found by the driver's name: setup renames the two ends "openTHX" and "openTHX Loopback".
+    $in = $render | Where-Object { $_.Name -like "* ($Cable)" -and $_.Name -notlike 'CABLE In 16ch (*' } | Select-Object -First 1
+    $out = $capture | Where-Object { $_.Name -like "* ($Cable)" } | Select-Object -First 1
 
-    if ($in -and $out) { Item cable 'vb-cable' $true 'cable input and cable output found' }
+    if ($in -and $out) { Item cable 'vb-cable' $true 'its input and output found' }
     else {
         Item cable 'vb-cable' $false 'not installed (no cable input/output devices)' `
             'download vb-audio''s official installer (vb-audio.com), install it as admin; a reboot may be needed' @('download', 'admin', 'reboot')
     }
 
     if (-not $in) { Item cable71 'cable at 7.1' $false 'needs vb-cable first' 'set after vb-cable is installed' }
-    elseif ($in.Channels -eq 8) { Item cable71 'cable at 7.1' $true '8 channels' }
-    else { Item cable71 'cable at 7.1' $false "$($in.Channels) channels" 'set the cable to 7.1 (8 channels, 24-bit)' }
+    elseif ($in.Channels -ne 8) { Item cable71 'cable at 7.1' $false "$($in.Channels) channels" 'set the cable to 7.1 (8 channels, 24-bit)' }
+    # Newer VB-Cable adds a second input openTHX does not use.
+    elseif ($render | Where-Object { $_.Name -like "CABLE In 16ch ($Cable)" }) {
+        Item cable71 'cable at 7.1' $false 'cable in 16ch is on: it can be picked by mistake' 'set the cable to 7.1, name it openthx and turn cable in 16ch off'
+    }
+    elseif ($in.Name -notlike 'openTHX (*' -or $out.Name -notlike 'openTHX Loopback (*') {
+        Item cable71 'cable at 7.1' $false "named $($in.Name.ToLower())" 'set the cable to 7.1 and name it openthx and openthx loopback'
+    }
+    else { Item cable71 'cable at 7.1' $true '8 channels' }
 
     $engine = Join-Path $Root 'engine\openthx-engine.exe'
     if (Test-Path $engine) { Item engine 'engine' $true 'engine\openthx-engine.exe' }
@@ -97,10 +105,10 @@ function Test-All {
     $choices = @(Get-Outputs $render)
     $match = if ($saved) { $render | Where-Object { $_.Name -like "*$saved*" } | Select-Object -First 1 }
     if ($match) { Item output 'output device' $true $saved.ToLower() }
-    elseif ($choices) {
-        $why = if ($saved) { "$saved is not connected" } else { 'none chosen' }
-        Item output 'output device' $false $why "play to $($choices[0].Name)"
-    } else { Item output 'output device' $false 'no headphones or speakers connected' }
+    # Chosen but switched off: kept (no fix), so setup never replaces it.
+    elseif ($saved) { Item output 'output device' $false "$saved is not connected" }
+    elseif ($choices) { Item output 'output device' $false 'none chosen' "play to $($choices[0].Name)" }
+    else { Item output 'output device' $false 'no headphones or speakers connected' }
 }
 
 function Repair($item) {

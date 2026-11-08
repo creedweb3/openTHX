@@ -11,13 +11,40 @@ import 'rice.dart';
 import 'settings.dart';
 import 'setup_check.dart';
 
-/// `openthx.exe --check-setup` (the installer's last step): open on the
-/// settings tab and run the setup check at once. Cleared after the first run.
+/// `openthx.exe --check-setup` (the installer's last step) or the first start
+/// on this account: open on the settings tab and run the setup check and fix
+/// at once. Cleared after the first run.
 bool checkSetupAtStart = false;
+
+/// The first start's setup asks before fixing anything (an update may find
+/// devices to rename and restart the engine mid-song); after the installer,
+/// which already counts as a yes, it asks only for admin, downloads or a reboot.
+bool askBeforeAutoSetup = false;
+
+/// True once per account: the macOS and Linux packages have no install step
+/// that can set up per user, so the app's first start does it. A marker in
+/// openTHX's config folder (as Rice's colors.json) keeps it to once, so a
+/// declined setup does not come back at every start.
+bool _firstStart() {
+  final env = Platform.environment;
+  final base = Platform.isWindows ? env['APPDATA'] : env['XDG_CONFIG_HOME'] ?? (env['HOME'] == null ? null : '${env['HOME']}/.config');
+  if (base == null) return false;
+  final sep = Platform.pathSeparator;
+  final marker = File('$base${sep}openthx${sep}setup-started');
+  if (marker.existsSync()) return false;
+  try {
+    marker.createSync(recursive: true);
+  } on FileSystemException {
+    return false;
+  }
+  return true;
+}
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
-  checkSetupAtStart = args.contains('--check-setup');
+  final first = _firstStart();
+  checkSetupAtStart = args.contains('--check-setup') || first;
+  askBeforeAutoSetup = first && !args.contains('--check-setup');
   // Windows 11 draws acrylic behind the window (runner); the app then paints
   // its background translucent, so the desktop shows through blurred.
   runApp(OpenThxApp(translucent: Platform.isWindows && await _hasBackdrop()));
@@ -888,8 +915,8 @@ class _AudioPageState extends State<AudioPage> {
           'openthx' when Platform.isMacOS => 'system output: ${st.defaultOutput}. apps go through openthx.',
           _ when Platform.isMacOS => 'system output is "${st.defaultOutput}", so openthx is not processing. pick one above.',
           'thx' => 'windows output: speakers (thx spatial). apps go through real thx.',
-          'bypass' => "windows output: cable input. spatial off, as razer's spatial off.",
-          'openthx' => 'windows output: cable input. apps go through openthx.',
+          'bypass' => "windows output: openthx. spatial off, as razer's spatial off.",
+          'openthx' => 'windows output: openthx. apps go through openthx.',
           _ => 'windows output is "${st.defaultOutput}", so neither openthx nor thx is processing. pick one above.',
         }, color: st.mode == 'other' ? p.warn : null),
         const SizedBox(height: 4),
@@ -936,7 +963,7 @@ class _AudioPageState extends State<AudioPage> {
                 ? '${st.appName.toLowerCase()} volume ${(st.appVolume * 100).round()}%: applied after thx, like real thx.'
                 : Platform.isLinux
                     ? "in: audio arriving on openthx. volume follows each app's slider."
-                    : 'in: audio arriving on cable input. volume follows the windows slider.')
+                    : 'in: audio arriving on openthx. volume follows the windows slider.')
             : 'in: not used in this mode (audio bypasses openthx).'),
         if (Platform.isWindows) ...[
           const SizedBox(height: 4),
@@ -1251,12 +1278,14 @@ class _SetupCheckPanelState extends State<SetupCheckPanel> {
   void initState() {
     super.initState();
     if (checkSetupAtStart) {
+      // Right after the installer: fix what is missing straight away. The
+      // dialog still asks first when that needs admin, a download or a reboot.
       checkSetupAtStart = false;
-      _check();
+      _check(thenFix: true);
     }
   }
 
-  Future<void> _check() async {
+  Future<void> _check({bool thenFix = false}) async {
     setState(() {
       busy = true;
       fixed = false;
@@ -1269,13 +1298,16 @@ class _SetupCheckPanelState extends State<SetupCheckPanel> {
         busy = false;
         message = null;
       });
+      if (thenFix && r.any((i) => !i.ok && i.fix.isNotEmpty)) await _fix();
     }
   }
 
   Future<void> _fix() async {
     final todo = items!.where((i) => !i.ok && i.fix.isNotEmpty).toList();
     final needs = {for (final i in todo) ...i.needs};
-    if (needs.isNotEmpty && await showDialog<bool>(context: context, builder: (_) => _FixDialog(items: todo, needs: needs)) != true) return;
+    final ask = askBeforeAutoSetup;
+    askBeforeAutoSetup = false;
+    if ((needs.isNotEmpty || ask) && await showDialog<bool>(context: context, builder: (_) => _FixDialog(items: todo, needs: needs)) != true) return;
     setState(() {
       busy = true;
       message = Platform.isLinux

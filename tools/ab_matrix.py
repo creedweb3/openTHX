@@ -85,7 +85,7 @@ def main():
             x.astype(np.float32).tofile(f)
             seconds = len(x) / rate + 2
             recs = {}
-            for path, device in (("real", "THX Spatial"), ("openthx", "CABLE Input (")):
+            for path, device in (("real", "THX Spatial"), ("openthx", "(VB-Audio Virtual Cable)")):
                 A.set_default(device)
                 time.sleep(2)
                 # play_f32 takes the file's rate; Windows converts other rates.

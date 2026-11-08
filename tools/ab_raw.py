@@ -60,7 +60,7 @@ def main():
     stim = np.fromfile(args.file, np.float32).reshape(-1, 2).astype(np.float64)
     previous = sc.default_speaker().name
     try:
-        A.set_default("CABLE Input (")
+        A.set_default("(VB-Audio Virtual Cable)")
         time.sleep(2)
         rec = R.play_and_record(player, args.file, 2, 1.0, len(stim) / 48000 + 1.5)
     finally:
@@ -87,7 +87,7 @@ def live(args):
         with openthx_ctl.connect(timeout=2) as s:
             s.sendall((json.dumps({"cmd": "set_mode", "mode": "bypass"}) + "\n").encode())
             time.sleep(0.3)
-        for name, device in (("real", "THX Spatial"), ("openthx", "CABLE Input (")):
+        for name, device in (("real", "THX Spatial"), ("openthx", "(VB-Audio Virtual Cable)")):
             A.set_default(device)
             time.sleep(2)
             recs[name] = R.play_and_record(player, args.file, 2, 1.0, seconds)

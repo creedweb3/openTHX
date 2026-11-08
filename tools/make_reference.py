@@ -135,7 +135,7 @@ def run_live(inputs):
     shutil.copy(ROOT / "host" / "play_f32.exe", player)
     previous = sc.default_speaker().name
     try:
-        A.set_default("CABLE Input (")
+        A.set_default("(VB-Audio Virtual Cable)")
         time.sleep(2)
         for mode in ("stereo", "spatial"):
             set_mode("Game71.exe", mode)

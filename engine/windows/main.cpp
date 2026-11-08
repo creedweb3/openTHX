@@ -5,7 +5,7 @@
 // device, and Razer THX's registry and helper.
 //
 //   openthx-engine [--profiles dir] [--profile name] [--in "CABLE Output"]
-//                  [--out "Px7 S3"] [--volume "CABLE Input"] [--thx "THX Spatial"]
+//                  [--out "Px7 S3"] [--volume "openTHX"] [--thx "THX Spatial"]
 //                  [--port 47800] [--dll path] [--verbose]
 //   openthx-engine --export-razer dir
 //
@@ -78,7 +78,12 @@ std::string narrow(const wchar_t *w) {
     return s;
 }
 
-// First active endpoint of `flow` whose friendly name contains `name`.
+// VB-Cable's input, whatever it is called ("CABLE Input", or "openTHX" once
+// setup renamed it): the cable's render endpoint that is not its 16-channel one.
+bool is_cable_input(const wchar_t *name) { return wcsstr(name, L"(VB-Audio Virtual Cable)") && !wcsstr(name, L"CABLE In 16ch"); }
+
+// First active endpoint of `flow` whose friendly name contains `name`
+// (empty: VB-Cable's input).
 IMMDevice *find_device(IMMDeviceEnumerator *en, EDataFlow flow, const std::wstring &name, std::string *found_name = nullptr) {
     IMMDeviceCollection *all = nullptr;
     en->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &all);
@@ -93,7 +98,7 @@ IMMDevice *find_device(IMMDeviceEnumerator *en, EDataFlow flow, const std::wstri
         all->Item(i, &dev);
         dev->OpenPropertyStore(STGM_READ, &props);
         props->GetValue(PKEY_Device_FriendlyName, &pv);
-        if (pv.vt == VT_LPWSTR && wcsstr(pv.pwszVal, name.c_str())) {
+        if (pv.vt == VT_LPWSTR && (name.empty() ? is_cable_input(pv.pwszVal) : wcsstr(pv.pwszVal, name.c_str()) != nullptr)) {
             found = dev;
             if (found_name) *found_name = narrow(pv.pwszVal);
         } else {
@@ -436,7 +441,7 @@ std::vector<std::string> list_outputs(IMMDeviceEnumerator *en, const std::string
         if (SUCCEEDED(all->Item(i, &dev)) && SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props)) &&
             SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
             std::string n = narrow(pv.pwszVal);
-            if (n.find(cable) == std::string::npos && n.find(thx) == std::string::npos && n.find("VB-Audio") == std::string::npos)
+            if ((cable.empty() || n.find(cable) == std::string::npos) && n.find(thx) == std::string::npos && n.find("VB-Audio") == std::string::npos)
                 names.push_back(n);
         }
         PropVariantClear(&pv);
@@ -791,7 +796,7 @@ void save_app_icon(const std::wstring &image, const std::string &exe, const std:
 }
 
 int main(int argc, char **argv) {
-    std::string in_name = "CABLE Output", out_name, vol_name = "CABLE Input", thx_name = "THX Spatial";
+    std::string in_name = "CABLE Output", out_name, vol_name, thx_name = "THX Spatial";
     std::string profiles_dir = "profiles", profile = kRazerDevice, export_dir;
     // THX's DLL: openTHX's own copy (thx\ next to engine\), so it keeps
     // working without Razer THX installed; else the one Razer installed.
@@ -864,7 +869,7 @@ int main(int argc, char **argv) {
         if (!saved.empty()) out_name = saved.front();
     }
     if (!cable_dev) {
-        fprintf(stderr, "openthx: output device '%s' not found\n", vol_name.c_str());
+        fprintf(stderr, "openthx: output device '%s' not found\n", vol_name.empty() ? "VB-Cable's input" : vol_name.c_str());
         return relaunch_later(managed, 1);
     }
     IAudioEndpointVolume *volume = nullptr;
