@@ -21,7 +21,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 
 Copy-Item -Recurse (Join-Path $App '*') $out
 # Only what the app runs: not the engine's tests or older builds.
-foreach ($f in 'engine\openthx-engine.exe', 'thx\RZTHXHPAPO.dll', 'tools\restart_thx.ps1', 'host\cable_channels.exe',
+foreach ($f in 'engine\openthx-engine.exe', 'engine\openthx-background.exe', 'thx\RZTHXHPAPO.dll', 'tools\restart_thx.ps1', 'host\cable_channels.exe',
     'packaging\windows\check_setup.ps1') {
     $src = Join-Path $root $f
     if (-not (Test-Path $src)) { throw "$src not found" }

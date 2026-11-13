@@ -7,7 +7,7 @@
 ; profiles\ next to itself, so the folder must stay user-writable).
 
 #define AppName "openTHX"
-#define AppVersion "0.5"
+#define AppVersion "0.5.1"
 #define Stage "..\..\dist\openTHX"
 
 [Setup]
@@ -42,7 +42,16 @@ Source: "{#Stage}\profiles\*"; DestDir: "{app}\profiles"; Flags: recursesubdirs 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\openthx.exe"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{userstartup}\{#AppName}"; Filename: "{app}\engine\openthx-engine.exe"; Parameters: "--profiles ""{app}\profiles"""; WorkingDir: "{app}"; Tasks: startup
+
+[InstallDelete]
+; Up to 0.5 the logon entry was this shortcut to the engine itself, which
+; opened a console window at every login. Now it is the Run value below.
+Type: files; Name: "{userstartup}\{#AppName}.lnk"
+
+[Registry]
+; The same Run value the app's "start with windows" switch writes, so the
+; switch shows it. The launcher starts the engine with no console window.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "openTHX"; ValueData: """{app}\engine\openthx-background.exe"" --profiles ""{app}\profiles"""; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
 ; Setup itself runs during the install (CurStepChanged below). Then the app

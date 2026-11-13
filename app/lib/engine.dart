@@ -332,6 +332,9 @@ class EngineClient extends ChangeNotifier {
       if (r.exitCode != 0) error = 'launchctl could not start $launchAgent: ${r.stderr}'.trim();
       return;
     }
+    // An entry written by an older version starts the engine itself, with a
+    // console window at login: rewrite it to use the launcher.
+    if (Platform.isWindows && await startsWithWindows()) await setStartWithWindows(true);
     try {
       final saved = File('$root${Platform.pathSeparator}profiles${Platform.pathSeparator}output.txt');
       final out = saved.existsSync() ? saved.readAsStringSync().trim() : '';
@@ -583,7 +586,10 @@ class EngineClient extends ChangeNotifier {
       await _setLaunchAgent(root, on);
     } else if (Platform.isWindows) {
       if (on) {
-        final engine = '$root\\engine\\openthx-engine.exe';
+        // The launcher starts the engine with no console window; without it
+        // (an older build tree) the engine itself, which shows one.
+        final launcher = '$root\\engine\\openthx-background.exe';
+        final engine = File(launcher).existsSync() ? launcher : '$root\\engine\\openthx-engine.exe';
         final command = '"$engine" --profiles "$root\\profiles"';
         await Process.run(sysTool('reg'), ['add', _runKey, '/v', 'openTHX', '/t', 'REG_SZ', '/d', command, '/f']);
       } else {
