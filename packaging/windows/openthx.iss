@@ -9,9 +9,12 @@
 #define AppName "openTHX"
 #define AppVersion "0.5.1"
 #define Stage "..\..\dist\openTHX"
+; Never change it: the same id is what makes a newer setup update the existing
+; install (same folder, settings kept) instead of adding a second copy.
+#define AppGuid "7C2E3C8E-4B6D-4D9A-9B1F-0A5E1C3F2D71"
 
 [Setup]
-AppId={{7C2E3C8E-4B6D-4D9A-9B1F-0A5E1C3F2D71}
+AppId={{{#AppGuid}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=openTHX
@@ -75,6 +78,79 @@ end;
 
 var
   Restart: Boolean;
+  PrevVersion: String;  // the version already installed; '' on a first install
+  EngineWasRunning: Boolean;
+
+// Running setup over an existing install updates it (newer), repairs it (same
+// version: every program file is copied again and missing factory profiles
+// come back) or, after asking, downgrades it. Profiles are never overwritten.
+function InitializeSetup(): Boolean;
+var
+  Prev, Cur: Int64;
+begin
+  Result := True;
+  if not RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1',
+                             'DisplayVersion', PrevVersion) then
+    PrevVersion := '';
+  if (PrevVersion <> '') and StrToVersion(PrevVersion, Prev) and StrToVersion('{#AppVersion}', Cur)
+     and (ComparePackedVersion(Prev, Cur) > 0) then
+    Result := SuppressibleMsgBox('A newer openTHX (' + PrevVersion + ') is installed.' + #13#10 +
+                                 'Replace it with the older {#AppVersion}?',
+                                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+end;
+
+// 'Update', 'Repair', or '' on a first install.
+function UpdateKind(): String;
+begin
+  if PrevVersion = '' then Result := ''
+  else if PrevVersion = '{#AppVersion}' then Result := 'Repair'
+  else Result := 'Update';
+end;
+
+procedure InitializeWizard();
+begin
+  if UpdateKind() <> '' then
+    WizardForm.Caption := '{#AppName} {#AppVersion} - ' + UpdateKind();
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if UpdateKind() = '' then Exit;
+  if CurPageID = wpReady then
+  begin
+    WizardForm.NextButton.Caption := UpdateKind();
+    if UpdateKind() = 'Repair' then
+      WizardForm.ReadyLabel.Caption := 'openTHX {#AppVersion} is already installed. Setup will repair it: ' +
+        'the program files are copied again. Your settings and profiles are kept.'
+    else
+      WizardForm.ReadyLabel.Caption := 'Setup will update openTHX from ' + PrevVersion + ' to {#AppVersion}. ' +
+        'Your settings and profiles are kept.';
+  end
+  else if CurPageID = wpFinished then
+  begin
+    if UpdateKind() = 'Repair' then
+      WizardForm.FinishedHeadingLabel.Caption := 'openTHX is repaired'
+    else
+      WizardForm.FinishedHeadingLabel.Caption := 'openTHX is updated to {#AppVersion}';
+  end;
+end;
+
+// The engine has no window, so Restart Manager can't close it: before an update
+// or repair replaces the files, stop this install's app and engine (only
+// processes running from {app}; a copy elsewhere stays). Remembers whether the
+// engine was running, so a silent update can start it again.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Res: Integer;
+begin
+  Result := '';
+  if PrevVersion = '' then Exit;
+  EngineWasRunning := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -Command "$p = @(Get-Process openthx, openthx-engine -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.Path -and $_.Path.StartsWith(''' + AppForPowerShell('') + '\'', ''OrdinalIgnoreCase'') }); ' +
+    '$p | Stop-Process -Force; exit [int](@($p | Where-Object Name -eq ''openthx-engine'').Count -gt 0)"',
+    '', SW_HIDE, ewWaitUntilTerminated, Res) and (Res = 1);
+end;
 
 // The setup check (packaging\windows\check_setup.ps1), its JSON line as text.
 function RunCheck(Params: String): String;
@@ -100,8 +176,17 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Before, After: String;
+  Res: Integer;
 begin
-  if (CurStep <> ssPostInstall) or WizardSilent then Exit;
+  if CurStep <> ssPostInstall then Exit;
+  // Otherwise the app opens at the end and starts the engine itself.
+  if WizardSilent then
+  begin
+    if EngineWasRunning then
+      ExecAsOriginalUser(ExpandConstant('{app}\engine\openthx-background.exe'),
+        '--profiles "' + ExpandConstant('{app}\profiles') + '"', ExpandConstant('{app}'), SW_HIDE, ewNoWait, Res);
+    Exit;
+  end;
   WizardForm.StatusLabel.Caption := 'Setting up VB-Cable and THX...';
   Before := RunCheck('');
   if WizardIsTaskSelected('vbcable') then
