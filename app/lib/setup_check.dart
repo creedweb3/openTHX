@@ -61,7 +61,9 @@ class SetupCheck {
   }
 
   /// Fixes what [items] report as missing; returns the check afterwards.
-  Future<List<SetupItem>> fix(List<SetupItem> items) async {
+  /// [always] runs setup.sh install on macOS even when nothing is missing
+  /// (after a new version; Linux always runs it).
+  Future<List<SetupItem>> fix(List<SetupItem> items, {bool always = false}) async {
     bool broken(SetupItem i) => !i.ok && i.fix.isNotEmpty;
     if (Platform.isWindows) {
       final after = await _windows(fix: true);
@@ -78,7 +80,7 @@ class SetupCheck {
       return [...after.where((i) => i.name != _defaultOutput), ..._engineItems()];
     }
     if (Platform.isMacOS) {
-      final error = items.any((i) => broken(i) && i.name != _defaultOutput) ? await _macFix() : null;
+      final error = always || items.any((i) => broken(i) && i.name != _defaultOutput) ? await _macFix() : null;
       if (items.any((i) => broken(i) && i.name == _defaultOutput)) {
         engine.setMode('openthx');
         await Future<void>.delayed(const Duration(milliseconds: 600)); // next status push

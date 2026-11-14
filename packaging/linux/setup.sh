@@ -505,6 +505,11 @@ record_version() {
     if [ -z "$new_version" ] || ((dry)); then return 0; fi
     mkdir -p "$root"
     printf '%s\n' "$new_version" >"$root/VERSION"
+    # The app's marker (app/lib/main.dart): setup ran for this version, so the
+    # app does not run it again at its next start.
+    local marker=${XDG_CONFIG_HOME:-$HOME/.config}/openthx/setup-started
+    mkdir -p "$(dirname "$marker")"
+    printf '%s' "$new_version" >"$marker"
 }
 
 # restore_profiles <from> <to>: copies the factory profiles missing in <to>

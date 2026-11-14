@@ -10,6 +10,7 @@ import 'eq_profiles.dart';
 import 'rice.dart';
 import 'settings.dart';
 import 'setup_check.dart';
+import 'start_setup.dart';
 
 /// `openthx.exe --check-setup` (the installer's last step) or the first start
 /// on this account: open on the settings tab and run the setup check and fix
@@ -21,29 +22,46 @@ bool checkSetupAtStart = false;
 /// which already counts as a yes, it asks only for admin, downloads or a reboot.
 bool askBeforeAutoSetup = false;
 
-/// True once per account: the macOS and Linux packages have no install step
-/// that can set up per user, so the app's first start does it. A marker in
-/// openTHX's config folder (as Rice's colors.json) keeps it to once, so a
+/// True when setup runs because this app is a new version: it then runs
+/// setup.sh install even when the check finds nothing missing (macOS and
+/// Linux), so the engine restarts on the new files.
+bool setupForNewVersion = false;
+
+/// The macOS and Linux packages have no install step that can set up per
+/// user, so the app does it: at the first start on this account, and once
+/// more after a new version replaced the old one. A marker in openTHX's config
+/// folder (as Rice's colors.json) holds the version setup last ran for, so a
 /// declined setup does not come back at every start.
-bool _firstStart() {
+StartSetup _startSetup() {
   final env = Platform.environment;
   final base = Platform.isWindows ? env['APPDATA'] : env['XDG_CONFIG_HOME'] ?? (env['HOME'] == null ? null : '${env['HOME']}/.config');
-  if (base == null) return false;
+  if (base == null) return StartSetup.none;
   final sep = Platform.pathSeparator;
   final marker = File('$base${sep}openthx${sep}setup-started');
-  if (marker.existsSync()) return false;
+  final version = bundledVersion(Platform.resolvedExecutable);
+  String? seen;
+  try {
+    seen = marker.existsSync() ? marker.readAsStringSync() : null;
+  } on FileSystemException {
+    return StartSetup.none;
+  }
+  final reason = startSetup(seen: seen, version: version);
+  if (reason == StartSetup.none) return reason;
   try {
     marker.createSync(recursive: true);
+    marker.writeAsStringSync(version ?? '');
   } on FileSystemException {
-    return false;
+    return StartSetup.none;
   }
-  return true;
+  return reason;
 }
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
-  final first = _firstStart();
-  checkSetupAtStart = args.contains('--check-setup') || first;
+  final reason = _startSetup();
+  final first = reason == StartSetup.firstStart;
+  setupForNewVersion = reason == StartSetup.newVersion && !args.contains('--check-setup');
+  checkSetupAtStart = args.contains('--check-setup') || reason != StartSetup.none;
   askBeforeAutoSetup = first && !args.contains('--check-setup');
   // Windows 11 draws acrylic behind the window (runner); the app then paints
   // its background translucent, so the desktop shows through blurred.
@@ -1298,7 +1316,11 @@ class _SetupCheckPanelState extends State<SetupCheckPanel> {
         busy = false;
         message = null;
       });
-      if (thenFix && r.any((i) => !i.ok && i.fix.isNotEmpty)) await _fix();
+      // A new version runs setup.sh even when nothing is missing (macOS,
+      // Linux): it restarts the engine on the new files. On Windows the
+      // installer already did that.
+      final rerun = setupForNewVersion && !Platform.isWindows;
+      if (thenFix && (rerun || r.any((i) => !i.ok && i.fix.isNotEmpty))) await _fix();
     }
   }
 
@@ -1306,7 +1328,9 @@ class _SetupCheckPanelState extends State<SetupCheckPanel> {
     final todo = items!.where((i) => !i.ok && i.fix.isNotEmpty).toList();
     final needs = {for (final i in todo) ...i.needs};
     final ask = askBeforeAutoSetup;
+    final always = setupForNewVersion && !Platform.isWindows;
     askBeforeAutoSetup = false;
+    setupForNewVersion = false;
     if ((needs.isNotEmpty || ask) && await showDialog<bool>(context: context, builder: (_) => _FixDialog(items: todo, needs: needs)) != true) return;
     setState(() {
       busy = true;
@@ -1316,7 +1340,7 @@ class _SetupCheckPanelState extends State<SetupCheckPanel> {
               ? 'setup runs in terminal (it may ask for your password). press enter there when it is done.'
               : 'fixing…';
     });
-    final r = await setup.fix(items!);
+    final r = await setup.fix(items!, always: always);
     if (mounted) {
       setState(() {
         items = r;

@@ -34,6 +34,12 @@ $profilesOut = New-Item -ItemType Directory -Force (Join-Path $out 'profiles')
 Get-ChildItem -File (Join-Path $root 'profiles') |
     Where-Object { $_.Name -in 'device.pb', 'comm.pb', 'spatial.pb', 'games.txt' -or $_.Name -like '*_IMM.pb' -or $_.Name -like '*_COM.pb' } |
     Copy-Item -Destination $profilesOut
+# The app's version (app\pubspec.yaml): the setup compares it with the
+# installed one, and the app runs setup once more when it changes.
+$version = Select-String -Path (Join-Path $root 'app\pubspec.yaml') -Pattern '^version:\s*([0-9][0-9.]*)' |
+    Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }
+if (-not $version) { throw "no version in app\pubspec.yaml" }
+[IO.File]::WriteAllText((Join-Path $out 'VERSION'), "$version`n")
 
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $out -DestinationPath $zip
@@ -42,10 +48,6 @@ Write-Host "Done: $zip (personal use only: it holds the THX DLL)"
 # The one-file installer, from the same staged tree (packaging\windows\openthx.iss).
 $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($iscc) {
-    # The setup compares this version with the installed one (update, repair or downgrade).
-    $version = Select-String -Path (Join-Path $root 'app\pubspec.yaml') -Pattern '^version:\s*([0-9][0-9.]*)' |
-        Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }
-    if (-not $version) { throw "no version in app\pubspec.yaml" }
     & $iscc /Q "/DAppVersion=$version" (Join-Path $PSScriptRoot 'openthx.iss')
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
     Write-Host "Done: $(Join-Path $dist 'openTHX-setup.exe')"
