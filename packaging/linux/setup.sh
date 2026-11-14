@@ -282,6 +282,7 @@ step_profiles() {
             run sh "$repo/packaging/linux/import_windows.sh" "$import" "$root"
         fi
     elif [ -d "$root/profiles" ]; then
+        restore_profiles "$repo/profiles" "$root/profiles"
         note "kept (yours; --import replaces them)"
     else
         run mkdir -p "$root"
@@ -451,9 +452,77 @@ step_check() {
     fi
 }
 
+# --- version: install, update or repair ---------------------------------------
+
+# ver_cmp <a> <b>: prints 1, 0 or -1 as version a is newer, the same or older.
+ver_cmp() {
+    local IFS=. i a b
+    a=($1) b=($2)
+    for i in 0 1 2 3; do
+        if ((10#${a[i]:-0} > 10#${b[i]:-0})); then echo 1; return 0; fi
+        if ((10#${a[i]:-0} < 10#${b[i]:-0})); then echo -1; return 0; fi
+    done
+    echo 0
+}
+
+# Running setup over an existing install updates it (newer), repairs it (same
+# version: whatever differs is installed again, missing factory profiles come
+# back) or, after asking, downgrades it. The profiles are never replaced. The
+# installed version is $root/VERSION; this one is VERSION next to the
+# tarball's or package's files, or the app's pubspec in a repo checkout. A new
+# version counts as a change, so the engine restarts on the new files (after a
+# pacman upgrade too).
+step_version() {
+    local num='^[0-9]+(\.[0-9]+)*$' installed=0
+    new_version=$(cat "$repo/VERSION" 2>/dev/null || sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' "$repo/app/pubspec.yaml" 2>/dev/null || true)
+    old_version=$(cat "$root/VERSION" 2>/dev/null || true)
+    [[ $new_version =~ $num ]] || new_version=''
+    [[ $old_version =~ $num ]] || old_version=''
+    if ((pkg)); then [ -d "$root/profiles" ] && installed=1; else [ -e "$engine_bin" ] && installed=1; fi
+    if [ -z "$old_version" ] && ((installed)); then
+        say "update the installed openTHX to ${new_version:-this version}: your profiles are kept"
+        changed=1
+    elif [ -z "$old_version" ]; then
+        say "install openTHX $new_version"
+    elif [ -z "$new_version" ]; then
+        say "reinstall openTHX over $old_version: your profiles are kept"
+        changed=1
+    else
+        case $(ver_cmp "$new_version" "$old_version") in
+            0) say "repair openTHX $new_version: what differs is installed again, your profiles are kept" ;;
+            1) say "update openTHX $old_version -> $new_version: your profiles are kept"; changed=1 ;;
+            *)
+                say "downgrade openTHX $old_version -> $new_version"
+                ask "the installed openTHX $old_version is newer: install the older $new_version anyway?" n ||
+                    die "kept openTHX $old_version"
+                changed=1
+                ;;
+        esac
+    fi
+}
+
+record_version() {
+    if [ -z "$new_version" ] || ((dry)); then return 0; fi
+    mkdir -p "$root"
+    printf '%s\n' "$new_version" >"$root/VERSION"
+}
+
+# restore_profiles <from> <to>: copies the factory profiles missing in <to>
+# (a repair); never replaces one that is there.
+restore_profiles() {
+    local f n=0
+    for f in "$1"/device.pb "$1"/comm.pb "$1"/spatial.pb "$1"/games.txt "$1"/*_IMM.pb "$1"/*_COM.pb; do
+        [ -f "$f" ] && [ ! -e "$2/${f##*/}" ] || continue
+        run cp -a "$f" "$2/"
+        n=$((n + 1))
+    done
+    ((n == 0)) || note "restored $n missing factory profile(s)"
+}
+
 install_all() {
     relogin=0 changed=0 engine_bad=0
     check_system
+    step_version
     if ((pkg)); then install_package_user; return; fi
     find_sources
     step_packages
@@ -466,6 +535,7 @@ install_all() {
     step_unit
     step_rice
     step_check
+    record_version
     say "done"
     [ -d "$backup_dir" ] && note "replaced configs are in $(short "$backup_dir")"
     ((relogin)) && note "log out and in once for the realtime group"
@@ -486,6 +556,7 @@ install_package_user() {
     step_unit
     step_rice
     step_check
+    record_version
     say "done"
     [ -d "$backup_dir" ] && note "replaced configs are in $(short "$backup_dir")"
     ((relogin)) && note "log out and in once for the realtime group"
@@ -612,7 +683,7 @@ uninstall_all() {
     pgrep -x -u "$(id -u)" openthx-engine >/dev/null && note "an engine started by the app is still running: quit it in the app"
     say "files"
     local f
-    for f in "$root/engine" "$root/app" "$root/openthx-thxhost.exe" "$root/setup.sh" \
+    for f in "$root/engine" "$root/app" "$root/openthx-thxhost.exe" "$root/setup.sh" "$root/VERSION" \
         "$HOME/.local/share/applications/openthx.desktop" "$icon" "$HOME/.local/bin/openthx-ctl" \
         "$HOME/.config/pipewire/client.conf.d/openthx-upmix.conf" \
         "$HOME/.config/pipewire/pipewire-pulse.conf.d/openthx-upmix.conf"; do

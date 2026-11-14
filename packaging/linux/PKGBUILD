@@ -29,6 +29,8 @@ package() {
     [ -x "$o/packaging/linux/setup.sh" ] ||
         { echo "the tarball has no packaging/linux/setup.sh: rebuild it with make_tarball.sh" >&2; return 1; }
     install -Dm644 README.txt "$o/README.txt"
+    # openthx-setup compares it with the per-user one: an upgrade restarts the engine.
+    install -Dm644 VERSION "$o/VERSION"
     chmod -R u+w,go-w "$o"
 
     install -Dm755 /dev/stdin "$pkgdir/usr/bin/openthx" <<'WRAP'

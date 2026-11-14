@@ -47,6 +47,9 @@ for f in engine/macos/openthx-engine engine/openthx-thxhost.exe thx/RZTHXHPAPO.d
     cp "$repo/$f" "$res/$f"
 done
 chmod 755 "$res/engine/macos/openthx-engine" "$res/packaging/macos/setup.sh"
+# The version setup.sh compares with the installed one (update, repair or downgrade).
+sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' "$repo/app/pubspec.yaml" >"$res/VERSION"
+[ -s "$res/VERSION" ] || die "no version in app/pubspec.yaml"
 # The pinned Wine (setup.sh's version and SHA-256), so setup installs it
 # without a download. Fetched once into dist/cache.
 wine_version=$(sed -n 's/^wine_version=//p' "$repo/packaging/macos/setup.sh")

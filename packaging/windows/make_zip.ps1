@@ -42,7 +42,11 @@ Write-Host "Done: $zip (personal use only: it holds the THX DLL)"
 # The one-file installer, from the same staged tree (packaging\windows\openthx.iss).
 $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($iscc) {
-    & $iscc /Q (Join-Path $PSScriptRoot 'openthx.iss')
+    # The setup compares this version with the installed one (update, repair or downgrade).
+    $version = Select-String -Path (Join-Path $root 'app\pubspec.yaml') -Pattern '^version:\s*([0-9][0-9.]*)' |
+        Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }
+    if (-not $version) { throw "no version in app\pubspec.yaml" }
+    & $iscc /Q "/DAppVersion=$version" (Join-Path $PSScriptRoot 'openthx.iss')
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
     Write-Host "Done: $(Join-Path $dist 'openTHX-setup.exe')"
 } else {

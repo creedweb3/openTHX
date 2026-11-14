@@ -45,6 +45,9 @@ mkdir -p "$t/profiles/apps"
 for f in setup.sh import_windows.sh openthx-ctl openthx-icon; do install -Dm755 "packaging/linux/$f" "$t/packaging/linux/$f"; done
 for f in openthx-engine.service openthx.desktop openthx.png; do install -Dm644 "packaging/linux/$f" "$t/packaging/linux/$f"; done
 install -Dm644 docs/LINUX_SETUP.md "$t/docs/LINUX_SETUP.md"
+# The version setup.sh compares with the installed one (update, repair or downgrade).
+sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' app/pubspec.yaml >"$t/VERSION"
+[ -s "$t/VERSION" ] || { echo "make_tarball: no version in app/pubspec.yaml" >&2; exit 1; }
 cat >"$t/README.txt" <<'TXT'
 openTHX for Linux (Arch + PipeWire). Personal use: contains Razer's
 RZTHXHPAPO.dll, do not redistribute.

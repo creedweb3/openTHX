@@ -7,7 +7,10 @@
 ; profiles\ next to itself, so the folder must stay user-writable).
 
 #define AppName "openTHX"
-#define AppVersion "0.5.1"
+; make_zip.ps1 passes the app's version (app\pubspec.yaml) with /DAppVersion=...
+#ifndef AppVersion
+  #define AppVersion "0.5.1"
+#endif
 #define Stage "..\..\dist\openTHX"
 ; Never change it: the same id is what makes a newer setup update the existing
 ; install (same folder, settings kept) instead of adding a second copy.

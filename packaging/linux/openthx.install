@@ -17,4 +17,12 @@ MSG
 
 post_upgrade() {
     systemctl --global daemon-reload >/dev/null 2>&1 || true
+    # pacman runs as root and cannot restart each user's engine: setup does.
+    cat <<'MSG'
+openTHX upgraded. Your profiles are kept. Run once as your user:
+
+    openthx-setup
+
+It restarts the engine on the new files and restores missing factory profiles.
+MSG
 }

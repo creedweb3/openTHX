@@ -322,6 +322,7 @@ step_prefix() {
 step_profiles() {
     say "profiles $(short "$profiles")"
     if [ -d "$profiles" ]; then
+        restore_profiles "$root/profiles" "$profiles"
         note "kept (yours)"
     elif [ -d "$root/profiles" ]; then
         run mkdir -p "$support"
@@ -433,9 +434,90 @@ step_check() {
     rm -f "$log"
 }
 
+# --- version: install, update or repair ---------------------------------------
+
+# ver_cmp <a> <b>: prints 1, 0 or -1 as version a is newer, the same or older.
+ver_cmp() {
+    local IFS=. i a b
+    a=($1) b=($2)
+    for i in 0 1 2 3; do
+        if ((10#${a[i]:-0} > 10#${b[i]:-0})); then echo 1; return 0; fi
+        if ((10#${a[i]:-0} < 10#${b[i]:-0})); then echo -1; return 0; fi
+    done
+    echo 0
+}
+
+# A new openTHX.app dragged over the old one updates it (Finder replaces the
+# app); setup then tells an update, a repair (same version: missing factory
+# profiles come back) and a downgrade (asked first) apart and restarts the
+# engine, which still runs the old binary. The profiles are never replaced.
+# The installed version is $support/VERSION; this one is VERSION in
+# Contents/Resources, or the app's pubspec in a repo checkout.
+step_version() {
+    local num='^[0-9]+(\.[0-9]+)*$'
+    new_version=$(cat "$root/VERSION" 2>/dev/null || sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' "$root/app/pubspec.yaml" 2>/dev/null || true)
+    old_version=$(cat "$support/VERSION" 2>/dev/null || true)
+    [[ $new_version =~ $num ]] || new_version=''
+    [[ $old_version =~ $num ]] || old_version=''
+    version_changed=0
+    if [ -z "$old_version" ] && [ -d "$profiles" ]; then
+        say "update the installed openTHX to ${new_version:-this version}: your profiles are kept"
+        version_changed=1
+    elif [ -z "$old_version" ]; then
+        say "install openTHX $new_version"
+    elif [ -z "$new_version" ]; then
+        say "reinstall openTHX over $old_version: your profiles are kept"
+        version_changed=1
+    else
+        case $(ver_cmp "$new_version" "$old_version") in
+            0) say "repair openTHX $new_version: what is missing is installed again, your profiles are kept" ;;
+            1) say "update openTHX $old_version -> $new_version: your profiles are kept"; version_changed=1 ;;
+            *)
+                say "downgrade openTHX $old_version -> $new_version"
+                ask "the installed openTHX $old_version is newer: install the older $new_version anyway?" n ||
+                    die "kept openTHX $old_version"
+                version_changed=1
+                ;;
+        esac
+    fi
+}
+
+# After an update the running engine is still the old binary.
+step_restart() {
+    ((version_changed)) || return 0
+    say "engine on the new version"
+    if agent_loaded; then
+        run launchctl kickstart -k "gui/$(id -u)/$agent_label"
+        note "restarted the LaunchAgent's engine"
+    elif engine_running; then
+        note "an engine started by the app runs the old files: quit openTHX and open it again"
+    else
+        note "not running: it starts with the app"
+    fi
+}
+
+record_version() {
+    if [ -z "$new_version" ] || ((dry)); then return 0; fi
+    mkdir -p "$support"
+    printf '%s\n' "$new_version" >"$support/VERSION"
+}
+
+# restore_profiles <from> <to>: copies the factory profiles missing in <to>
+# (a repair); never replaces one that is there.
+restore_profiles() {
+    local f n=0
+    for f in "$1"/device.pb "$1"/comm.pb "$1"/spatial.pb "$1"/games.txt "$1"/*_IMM.pb "$1"/*_COM.pb; do
+        [ -f "$f" ] && [ ! -e "$2/${f##*/}" ] || continue
+        run cp -p "$f" "$2/"
+        n=$((n + 1))
+    done
+    ((n == 0)) || note "restored $n missing factory profile(s)"
+}
+
 install_all() {
     changed=0 reboot_note=0 failed=0
     check_system
+    step_version
     find_sources
     step_app
     step_rosetta
@@ -450,7 +532,9 @@ install_all() {
     step_prefix
     step_profiles
     step_agent
+    step_restart
     step_check
+    record_version
     say "done"
     taps_ok || note "macOS $(sw_vers -productVersion 2>/dev/null || echo "?"): per-app capture needs macOS 14.2 or newer; update macOS (Software Update)"
     ((reboot_note)) && note "BlackHole: restart coreaudiod (sudo killall coreaudiod) or reboot before the device shows up"
