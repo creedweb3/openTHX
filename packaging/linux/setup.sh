@@ -217,6 +217,9 @@ step_realtime() {
     say "real-time scheduling"
     if id -nG | tr ' ' '\n' | grep -qx realtime; then
         note "$USER is in the realtime group"
+    elif id -nG "$USER" | tr ' ' '\n' | grep -qx realtime; then
+        note "$USER was added to the realtime group: log out and in once"
+        relogin=1
     elif ! getent group realtime >/dev/null && ! ((dry)); then
         # Only realtime-privileges makes the group (the package depends on it; the tarball does not).
         note "no realtime group: sudo pacman -S realtime-privileges, then run this again"
@@ -598,6 +601,8 @@ check_all() {
     if [ -z "$miss" ]; then item 1 "other packages" "$(printf '%s, ' "${others[@]}" | sed 's/, $//')"
     else item 0 "other packages" "missing: $miss: sudo pacman -S $miss"; fi
     if id -nG | tr ' ' '\n' | grep -qx realtime; then item 1 "realtime group" "$USER is in it"
+    # Added already, but this login started before that: only a new login has it.
+    elif id -nG "$USER" | tr ' ' '\n' | grep -qx realtime; then item 1 "realtime group" "$USER was added: log out and in once"
     elif getent group realtime >/dev/null; then item 0 "realtime group" "$USER is not in it: sudo gpasswd -a $USER realtime, then log in again"
     else item 0 "realtime group" "missing: sudo pacman -S realtime-privileges, sudo gpasswd -a $USER realtime, then log in again"; fi
 
