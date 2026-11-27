@@ -426,9 +426,14 @@ bool ThxApo::load(const wchar_t *dll_path) {
                 if (h) BCryptDestroyHash(h);
                 if (alg) BCryptCloseAlgorithmProvider(alg, 0);
             }
+            if (held == INVALID_HANDLE_VALUE) {
+                // Not a wrong DLL: there is none yet (setup has not made the prefix).
+                fprintf(stderr, "openthx: no RZTHXHPAPO.dll in the Wine prefix (error %lu): run openthx-setup\n", GetLastError());
+                return false;
+            }
             if (memcmp(sha, kDllSha, 32) != 0) {
-                fprintf(stderr, "openthx: this is not the analysed RZTHXHPAPO.dll (SHA-256 64eebc3c...); "
-                                "OPENTHX_ANY_DLL=1 runs it anyway\n");
+                fprintf(stderr, "openthx: this is not the analysed RZTHXHPAPO.dll (it has SHA-256 %02x%02x%02x%02x..., needs 64eebc3c...); "
+                                "OPENTHX_ANY_DLL=1 runs it anyway\n", sha[0], sha[1], sha[2], sha[3]);
                 if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
                 return false;
             }

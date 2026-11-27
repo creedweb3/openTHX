@@ -218,7 +218,7 @@ step_realtime() {
     if id -nG | tr ' ' '\n' | grep -qx realtime; then
         note "$USER is in the realtime group"
     elif ! getent group realtime >/dev/null && ! ((dry)); then
-        # Only realtime-privileges makes the group (the package lists it as optional).
+        # Only realtime-privileges makes the group (the package depends on it; the tarball does not).
         note "no realtime group: sudo pacman -S realtime-privileges, then run this again"
     elif ask "add $USER to the realtime group (takes effect at the next login)?"; then
         run sudo gpasswd -a "$USER" realtime
@@ -590,8 +590,8 @@ check_all() {
     else item 0 wine "not installed; [multilib] is off in /etc/pacman.conf: enable it, then sudo pacman -Sy wine"; fi
     miss=$(pkg_missing pipewire wireplumber pipewire-pulse | paste -sd' ')
     if [ -z "$miss" ]; then item 1 pipewire "pipewire, wireplumber, pipewire-pulse"; else item 0 pipewire "missing: $miss: sudo pacman -S $miss"; fi
-    # The package needs no build tools and has realtime-privileges as optional
-    # (the realtime group line below covers it).
+    # The package needs no build tools; it depends on realtime-privileges
+    # (the realtime group line below covers the tarball).
     local others=(base-devel pkgconf realtime-privileges jq libnotify)
     ((pkg)) && others=(jq libnotify)
     miss=$(pkg_missing "${others[@]}" | paste -sd' ')
