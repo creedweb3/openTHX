@@ -11,7 +11,7 @@ at every login. Then open openTHX from the launcher (or run openthx).
 To see what is missing later: openthx-setup --check, or "check setup" on
 the app's settings tab (it runs the same check).
 
-Realtime scheduling: sudo gpasswd -a $USER realtime (needs realtime-privileges).
+Realtime scheduling: setup offers to add you to the realtime group (log in again after).
 MSG
 }
 

@@ -222,7 +222,7 @@ int main(int argc, char **argv) {
     setenv("WINEDEBUG", "-all", 0);  // Wine's debug channels cost time in the audio path
     ThxHost host;
     if (!host.spawn({"wine", thxhost}, dll, verbose)) {
-        fprintf(stderr, "openthx: THX host did not start (%s)\n", thxhost.c_str());
+        fprintf(stderr, "openthx: THX host did not start (%s); if setup has not run yet: openthx-setup\n", thxhost.c_str());
         return 1;
     }
     host.async = true;  // the worker never waits for an instance to load or start
@@ -232,7 +232,8 @@ int main(int argc, char **argv) {
         static const uint8_t kDllSha[32] = {0x64, 0xee, 0xbc, 0x3c, 0xe3, 0x2c, 0x59, 0x27, 0x20, 0xdf, 0xe7, 0x95, 0xf1, 0x30, 0x99, 0xd5,
                                             0x19, 0x1e, 0x64, 0xb4, 0x35, 0xf8, 0x40, 0x9f, 0x30, 0xcc, 0x26, 0x8e, 0x8b, 0x0e, 0xa8, 0x6c};
         if (memcmp(host.dll_sha256, kDllSha, 32) != 0 && !getenv("OPENTHX_ANY_DLL")) {
-            fprintf(stderr, "openthx: this is not the analysed RZTHXHPAPO.dll (SHA-256 64eebc3c...); OPENTHX_ANY_DLL=1 runs it anyway\n");
+            fprintf(stderr, "openthx: this is not the analysed RZTHXHPAPO.dll (it has SHA-256 %02x%02x%02x%02x..., needs 64eebc3c...); "
+                            "OPENTHX_ANY_DLL=1 runs it anyway\n", host.dll_sha256[0], host.dll_sha256[1], host.dll_sha256[2], host.dll_sha256[3]);
             return 1;
         }
     }

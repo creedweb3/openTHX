@@ -237,6 +237,16 @@ class EngineClient extends ChangeNotifier {
         onError: (_) => _lost(),
       );
     } on SocketException {
+      // First start: setup is still making the Wine prefix (it runs in a
+      // terminal beside the app). An engine started now finds no DLL and
+      // stops; wait for setup instead of spending the attempts on that.
+      if (!Platform.isWindows && !_prefixReady()) {
+        connection = EngineConnection.starting;
+        error = null;
+        notifyListeners();
+        _retry = Timer(const Duration(seconds: 1), _connect);
+        return;
+      }
       if (_attempts == 0 || _engineExited) await _launch();
       _attempts++;
       if (_attempts > 40) {
@@ -433,6 +443,12 @@ class EngineClient extends ChangeNotifier {
   /// docs/MACOS_PORT.md), unless set already. On macOS, PATH also gets the
   /// Gcenx Wine build (/Applications/Wine*.app) and Homebrew, which an app
   /// started from Finder does not have.
+  /// True once setup has put RZTHXHPAPO.dll into the Wine prefix.
+  static bool _prefixReady() {
+    final prefix = _wineEnvironment()['WINEPREFIX']!;
+    return File('$prefix/drive_c/windows/system32/RZTHXHPAPO.dll').existsSync();
+  }
+
   static Map<String, String> _wineEnvironment() {
     final home = Platform.environment['HOME'];
     final env = {
