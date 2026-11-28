@@ -9,7 +9,7 @@
 #define AppName "openTHX"
 ; make_zip.ps1 passes the app's version (app\pubspec.yaml) with /DAppVersion=...
 #ifndef AppVersion
-  #define AppVersion "0.5.3"
+  #define AppVersion "0.5.4"
 #endif
 #define Stage "..\..\dist\openTHX"
 ; Never change it: the same id is what makes a newer setup update the existing
