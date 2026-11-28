@@ -1916,7 +1916,7 @@ class EffectRow extends StatelessWidget {
 }
 
 
-/// Square dialog frame with the accent border, like a floating Hyprland window.
+/// Square dialog: one titled frame, like a floating Hyprland window.
 class RiceDialog extends StatelessWidget {
   const RiceDialog({super.key, required this.title, required this.children});
 
@@ -1929,11 +1929,12 @@ class RiceDialog extends StatelessWidget {
     return Dialog(
       backgroundColor: p.win,
       elevation: 0,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.zero, side: BorderSide(color: p.accent, width: 2)),
+      // One frame only: the titled RiceBox draws the border.
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+          padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
           child: RiceBox(
             title: title,
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
