@@ -30,5 +30,6 @@ engine/linux/openthx-engine
 # Packaged builds
 dist/
 engine/linux/test_mfx
+engine/linux/test_speed
 profiles/icons/
 profiles/control.token
