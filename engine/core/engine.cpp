@@ -234,8 +234,10 @@ bool Engine::start_pipe(const AppSession &a) {
     // and back, or the app paused): already started, so it plays at once.
     // Starting a new one holds up the audio thread for tens of ms, which,
     // switch after switch, was an underrun each time ("chi chi").
+    // One still being flushed (the stream came back within a moment of
+    // closing) is left alone: it holds the end of the old audio.
     auto parked = parked_.find(a.exe);
-    if (parked != parked_.end()) {
+    if (parked != parked_.end() && parked->second.flush == 0) {
         p->thx = std::move(parked->second.thx);
         p->parked_channels = parked->second.channels;
         parked_.erase(parked);
@@ -379,7 +381,7 @@ void Engine::follow_apps(const std::vector<AppSession> &list) {
                                    // (Engine::parked_), so its app plays again without a start.
                                    auto park = [&]() {
                                        if (p->thx && p->thx_channels && !p->failed)
-                                           parked_[p->exe] = {std::move(p->thx), p->thx_channels, now_ms()};
+                                           parked_[p->exe] = {std::move(p->thx), p->thx_channels, now_ms(), audio_.parked_flush_blocks()};
                                    };
                                    if (rebuild.count(p->pid) && p.get() != test_pipe_) {  // reopened next time
                                        park();
@@ -624,8 +626,20 @@ void Engine::speaker_test() {
     }
 }
 
+// Parked instances get their silence (AudioBackend::parked_flush_blocks),
+// unheard: two blocks per wake-up, so the apps that play are not held up.
+void Engine::flush_parked() {
+    for (auto &[exe, k] : parked_) {
+        if (k.flush <= 0 || !k.thx->ready()) continue;
+        flush_in_.assign((size_t)kBlock * k.channels, 0.0f);
+        flush_out_.resize((size_t)kBlock * 2);
+        for (int n = 0; n < 2 && k.flush > 0; n++, k.flush--) k.thx->process(flush_in_.data(), flush_out_.data());
+    }
+}
+
 // An app that has fallen 30 ms behind the others counts as silent.
 void Engine::mix(const std::function<void(const std::vector<float> &)> &out) {
+    flush_parked();
     block_in_.resize((size_t)kBlock * channels);
     block_out_.resize((size_t)kBlock * 2);
     mix_.resize((size_t)kBlock * 2);

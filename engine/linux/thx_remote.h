@@ -88,6 +88,7 @@ public:
     // Until THX has started (async host), blocks wait here and silence comes
     // out; then they play in order, so this app is late by that much.
     void process(const float *in, float *out) override;
+    bool ready() override;  // the host has started it (asks the host; logs the start once)
     void stop() override;
     void set_enabled(bool on) override;
 

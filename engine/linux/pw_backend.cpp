@@ -832,9 +832,13 @@ void PwAudio::on_process(spa_io_position *pos) {
         in_process_.store(true);
         for (auto &s : slots_) {
             Tap *t = s.load();
-            if (!t || !t->running.load(std::memory_order_relaxed)) continue;
+            if (!t) continue;
+            // A node that stopped: silence for Tap::kTail more, then nothing.
+            const bool live = t->running.load(std::memory_order_relaxed);
+            if (!live && !t->tail) continue;
+            t->tail = live ? Tap::kTail : t->tail - std::min(t->tail, n);
             for (int c = 0; c < kChannels; c++) {
-                const float *b = (const float *)pw_filter_get_dsp_buffer(t->port[c], n);
+                const float *b = live ? (const float *)pw_filter_get_dsp_buffer(t->port[c], n) : nullptr;
                 for (uint32_t f = 0; f < n; f++) scratch_[f * kChannels + c] = b ? b[f] : 0.0f;
             }
             if (t->next != pos->clock.position && pos->clock.rate.denom == (uint32_t)kRate) {  // resampled otherwise: no grid
