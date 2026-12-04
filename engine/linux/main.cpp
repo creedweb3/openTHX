@@ -420,6 +420,14 @@ int main(int argc, char **argv) {
         eng.apply_control();
         eng.speaker_test();
         eng.mix([&](const std::vector<float> &mixed) {
+            // The output queue only ever grew: a skip no longer empties it
+            // (Tap::tail feeds it through the gap), so what it gained (a
+            // burst of blocks at an app's start, about 20 ms whenever the
+            // graph skips the engine for a cycle) stayed for every song
+            // after, up to the 200 ms trim, which cuts audio. Silence is
+            // where it can come back for free: a block below -80 dB is not
+            // queued while more than the cushion is (PwAudio::spare).
+            const bool spare = audio.spare(mixed.data(), mixed.size());
             const std::vector<float> *o = &mixed;
             if (audio.out_rate != kRate) {  // as the Windows engine and THX's MFX: 480 frames in, out_block out
                 for (int c = 0; c < 2; c++) {
@@ -431,7 +439,7 @@ int main(int argc, char **argv) {
                 o = &resampled;
             }
             // Full level: openTHX's volume is passed on to the headphones.
-            if (!audio.out.push(o->data(), o->size())) audio.glitches++;
+            if (!spare && !audio.out.push(o->data(), o->size())) audio.glitches++;
         });
         if (stats_every <= 0) continue;
         if (woken) busy.push_back(now_us() - t0);

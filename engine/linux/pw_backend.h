@@ -28,6 +28,7 @@
 #include <spa/utils/hook.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -93,6 +94,25 @@ public:
     bool sink_mute() const { return sink_mute_.load(); }
 
     Ring out{(size_t)kRate * 2 / 2};  // mixed stereo for the data thread, 0.5 s, at out_rate
+    // The cushion play() builds before it (re)starts: 80 ms.
+    static constexpr size_t kPrimeBlocks = 8;
+    // More is queued than that cushion needs: a block above what play()
+    // primes with (its quantum and the cushion), so leaving a block out
+    // never takes the queue below the cushion.
+    bool over_cushion() const {
+        return out.size() > ((size_t)out_block * (kPrimeBlocks + 1) + play_quantum_.load(std::memory_order_relaxed)) * 2;
+    }
+    // Worker: leave this mixed block (interleaved stereo) out of the queue?
+    // Only one below -80 dB throughout, and only while over_cushion(): the
+    // queue then comes back to the cushion in every silence instead of
+    // keeping what it once gained, and nothing that can be heard is cut.
+    bool spare(const float *block, size_t samples) const {
+        if (!over_cushion()) return false;
+        for (size_t k = 0; k < samples; k++)
+            if (!(fabsf(block[k]) < 1e-4f)) return false;
+        return true;
+    }
+    void set_play_quantum_for_test(uint32_t n) { play_quantum_.store(n, std::memory_order_relaxed); }  // test_queue: no play() runs there
     int out_rate = kRate;             // the headphones' rate: kRate in Mode A
     int out_block = kBlock;           // frames per 10 ms block at out_rate, as THX's MFX computes it
     std::atomic<uint32_t> out_graph_rate{0};  // Mode B: the headphones' graph rate as seen
@@ -200,6 +220,7 @@ private:
     // The output side: play() runs only while playing_; close_output waits
     // for in_play_ to clear. mode_b_: the output ports are on out_filter_.
     std::atomic<bool> playing_{false}, in_play_{false}, mode_b_{false};
+    std::atomic<uint32_t> play_quantum_{0};  // frames play() was last asked for (the headphones' graph in Mode B)
     std::vector<float> scratch_, zeros_;
     std::vector<float> play_;  // play(): Mode B runs it on the headphones' data thread
     bool primed_ = false;

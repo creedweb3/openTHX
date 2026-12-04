@@ -43,10 +43,12 @@ struct Tap {
     // that waited for THX's start, ThxRemote::waiting_, and THX's tail)
     // plays out where it belongs. Left inside, it came out when the node
     // ran again: a burst of the old song in the silence before the next.
-    // 0.5 s: what was measured left inside is 0.3 s at most (20 ms of
-    // waited blocks, a tail of 135-250 ms).
-    static constexpr uint32_t kTail = kRate / 2;  // frames
-    uint32_t tail = 0;                            // data thread: of them, still to queue
+    // 1 s: longer than what is left inside (0.3 s at most) and than the
+    // time a player's node stays idle between two songs (TIDAL: 0.5 s), so
+    // the output queue is fed through the whole gap. With 0.5 s it was
+    // sometimes part drained, sometimes run dry, just before the next song.
+    static constexpr uint32_t kTail = kRate;  // frames
+    uint32_t tail = 0;                        // data thread: of them, still to queue
     // Data thread: the graph position (clock.position) its next quantum
     // follows on. Audio that starts anywhere else (the app's first, or after
     // a pause) is put on the grid of 480-frame blocks of the graph's clock
