@@ -465,7 +465,7 @@ No change on Windows: `engine/build.cmd` only adds the host; the engine,
 - `engine/linux/tap.{h,cpp}`: the lock-free rings between the data thread and
   the worker (2 s per app while THX starts, 0.5 s of output) and `TapPipe`.
   The data thread only copies: each app's quantum into its ring (only while
-  its node runs, plus 0.5 s of silence once it stops, `Tap::tail`; a paused
+  its node runs, plus 1 s of silence once it stops, `Tap::tail`; a paused
   app's pipe then closes after 10 s as on Windows), a
   quantum of the mix out (one 480 block primed; over 100 ms queued is trimmed
   as on Windows), and an eventfd to wake the worker.
@@ -644,14 +644,26 @@ Changes:
   blocks that waited for THX's start (`ThxRemote::waiting_`, 20 ms here)
   and THX's tail. They played when the node ran again, as a burst of
   the old song (about 20 ms at full level, decaying over 250 ms) in the
-  silence before the next one. Now the data thread queues 0.5 s of silence
-  behind a node that stops, so that audio plays out where it belongs.
+  silence before the next one. Now the data thread queues 1 s of silence
+  behind a node that stops, so that audio plays out where it belongs (0.5 s
+  in 0.5.5: as long as TIDAL's idle gap, so the output queue was part
+  drained or run dry just before the next song, on some skips).
   A stream that closes (its pipe goes within 50 ms) left the same audio in
   its parked THX instance, mostly the blocks that waited for the instance's
   start (`ThxRemote::waiting_`); the app's next stream played it with its
   first sound. A parked instance now gets 0.5 s of silence, unheard, before
   it is taken back (`AudioBackend::parked_flush_blocks`, Linux only); a
   stream that comes back sooner gets a new instance.
+- Output delay (`PwAudio::spare`, `over_cushion`; test_queue): before the tail every
+  skip ran the output queue dry, and it was built again at the 80 ms
+  cushion. With the queue fed through the gap, what it gained stayed: on
+  0.5.5 the delay from an app's stream to the headphones grew from about
+  120 ms to 233 ms in 20 minutes of skips (one step of 992 frames seen at a
+  song change where the graph skipped the engine for one cycle, a quantum
+  of zeros at the output), towards the 200 ms trim, which cuts audio. Now
+  the worker does not queue a mixed block below -80 dB while more than the
+  cushion (plus a block and a quantum) is queued: the queue comes back to
+  the cushion in every silence, and nothing that can be heard is left out.
 - `OPENTHX_STATS=<s>`: the worker's time per wake-up (p50/p99/p99.9/max)
   and the mix queued for the data thread (the engine's output latency).
 - Tests: `tools/linux_m4/run_l4.sh` (L4), `l4_compare.py`,

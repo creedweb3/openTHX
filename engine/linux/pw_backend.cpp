@@ -874,12 +874,12 @@ void PwAudio::play(uint32_t n) {
     }
     float *l = (float *)pw_filter_get_dsp_buffer(out_port_[0], n), *r = (float *)pw_filter_get_dsp_buffer(out_port_[1], n);
     size_t want = (size_t)n * 2, have = out.size();
+    play_quantum_.store(n, std::memory_order_relaxed);
     if (have < queued_min.load(std::memory_order_relaxed)) queued_min.store(have, std::memory_order_relaxed);
     if (have > queued_max.load(std::memory_order_relaxed)) queued_max.store(have, std::memory_order_relaxed);
     // An 80 ms cushion before playing (re)starts (as on Windows and macOS):
     // audio arriving unevenly after a switch, or a late reply from Wine,
     // builds up instead of chopping into short bursts with gaps.
-    constexpr size_t kPrimeBlocks = 8;
     bool resumed = false;
     if (!primed_ && have >= want + (size_t)out_block * 2 * kPrimeBlocks) {
         primed_ = true;

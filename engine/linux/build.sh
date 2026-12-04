@@ -11,5 +11,7 @@ $CXX -I.. -o test_speed ../test_speed.cpp $CORE -lpthread
 $CXX $(pkg-config --cflags libpipewire-0.3) -o openthx-engine main.cpp pw_backend.cpp tap.cpp thx_remote.cpp $CORE \
     $(pkg-config --libs libpipewire-0.3) -lpthread
 $CXX -o test_mfx test_mfx.cpp thx_remote.cpp
+$CXX $(pkg-config --cflags libpipewire-0.3) -o test_queue test_queue.cpp pw_backend.cpp tap.cpp thx_remote.cpp $CORE \
+    $(pkg-config --libs libpipewire-0.3) -lpthread
 $CXX $(pkg-config --cflags libpipewire-0.3) -o test_pw test_pw.cpp $(pkg-config --libs libpipewire-0.3)
 echo built
