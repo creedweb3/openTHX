@@ -19,6 +19,9 @@ public:
     virtual void set_settings(const Blob &stream, const Blob &device, const Blob &comm) = 0;
     virtual bool start(int in_channels, int frames) = 0;
     virtual void process(const float *in, float *out) = 0;
+    // False while a started instance cannot process yet (Linux: the host
+    // starts it in the background, and blocks given meanwhile wait).
+    virtual bool ready() { return true; }
     virtual void stop() = 0;
     virtual void set_enabled(bool on) = 0;
 

@@ -99,6 +99,12 @@ public:
     // silent while its app plays. Elsewhere a broken capture stops sending,
     // and the 10 s idle rule reopens it; true silence leaves it alone.
     virtual bool captures_can_go_silent() const { return false; }
+    // Blocks of silence to run through a parked THX instance before the
+    // app's next stream may take it (Engine::flush_parked); 0: none. Linux:
+    // a pipe that closes leaves the end of its audio inside the instance
+    // (the blocks that waited for its start, ThxRemote::waiting_, and THX's
+    // tail), and the next stream played it with its first sound.
+    virtual int parked_flush_blocks() const { return 0; }
 };
 
 class Engine {
@@ -157,6 +163,7 @@ private:
     bool start_pipe(const AppSession &a);
     bool start_test_pipe();
     void check_speed(AppPipe &p, size_t frames);
+    void flush_parked();
 
     AudioBackend &audio_;
     RazerSource &razer_;
@@ -177,6 +184,7 @@ private:
         std::unique_ptr<ThxBackend> thx;
         int channels = 0;
         uint64_t at = 0;
+        int flush = 0;  // blocks of silence it still gets before it is taken back (flush_parked)
     };
     std::map<std::string, Parked> parked_;
     uint64_t last_razer_check_ = 0;
@@ -191,6 +199,7 @@ private:
     uint32_t test_seed_ = 12345;
     const char *dump_dir_;
     std::vector<float> block_in_, block_out_, mix_;
+    std::vector<float> flush_in_, flush_out_;
     // Fade in after a switch to openTHX, so audio arriving before the app's
     // volume is known is not heard. Real THX has no fade; within a mode the
     // output is left untouched.

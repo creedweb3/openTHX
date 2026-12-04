@@ -243,6 +243,18 @@ bool ThxRemote::start(int in_channels, int frames) {
     return true;
 }
 
+bool ThxRemote::ready() {
+    if (!ready_ && !failed_ && frames_ > 0) {
+        host_.poll();
+        ready_ = host_.started(id_, start_ms);
+        failed_ = host_.start_failed(id_);
+        if (ready_ || failed_)
+            fprintf(stderr, "openthx: THX instance %u %s after %u ms, %zu blocks waited\n", id_, ready_ ? "started" : "did not start",
+                    start_ms, waiting_.size() / ((size_t)frames_ * channels_));
+    }
+    return ready_;
+}
+
 void ThxRemote::process(const float *in, float *out) {
     size_t n = (size_t)frames_ * channels_;
     if (force_wait_ < 0) force_wait_ = getenv("OPENTHX_WAIT_BLOCKS") ? atoi(getenv("OPENTHX_WAIT_BLOCKS")) : 0;
@@ -252,14 +264,7 @@ void ThxRemote::process(const float *in, float *out) {
         memset(out, 0, (size_t)frames_ * 2 * sizeof(float));
         return;
     }
-    if (!ready_ && !failed_) {
-        host_.poll();
-        ready_ = host_.started(id_, start_ms);
-        failed_ = host_.start_failed(id_);
-        if (ready_ || failed_)
-            fprintf(stderr, "openthx: THX instance %u %s after %u ms, %zu blocks waited\n", id_, ready_ ? "started" : "did not start",
-                    start_ms, waiting_.size() / n);
-    }
+    ready();
     if (!ready_ || !waiting_.empty()) waiting_.insert(waiting_.end(), in, in + n);
     if (!ready_) {
         if (failed_) waiting_.clear();

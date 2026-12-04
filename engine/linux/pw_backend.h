@@ -77,6 +77,7 @@ public:
     std::unique_ptr<AppPipe> open_capture(const AppSession &app, int channels) override;
     std::map<uint32_t, uint32_t> parent_pids() override { return {}; }
     void set_output(bool thx) override;
+    int parked_flush_blocks() const override { return 50; }  // 0.5 s: the blocks that waited, and THX's tail
 
     // Worker side.
     std::vector<AppSession> apps();  // app streams linked to openTHX's sink

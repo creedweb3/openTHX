@@ -37,6 +37,16 @@ struct Tap {
     // Taken only while the app's node runs: a paused app sends nothing, as
     // with process loopback on Windows, so its pipe closes after 10 s.
     std::atomic<bool> running{false};
+    // Once the node stops (the gap between two songs, a pause, the stream
+    // closed) the data thread queues this much silence behind its audio, so
+    // what the pipeline still holds (the last partial block, the blocks
+    // that waited for THX's start, ThxRemote::waiting_, and THX's tail)
+    // plays out where it belongs. Left inside, it came out when the node
+    // ran again: a burst of the old song in the silence before the next.
+    // 0.5 s: what was measured left inside is 0.3 s at most (20 ms of
+    // waited blocks, a tail of 135-250 ms).
+    static constexpr uint32_t kTail = kRate / 2;  // frames
+    uint32_t tail = 0;                            // data thread: of them, still to queue
     // Data thread: the graph position (clock.position) its next quantum
     // follows on. Audio that starts anywhere else (the app's first, or after
     // a pause) is put on the grid of 480-frame blocks of the graph's clock
