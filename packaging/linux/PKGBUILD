@@ -6,7 +6,7 @@
 #   cp dist/openTHX-linux-x86_64.tar.gz packaging/linux/ && cd packaging/linux && makepkg -si
 #   openthx-setup        # once per user: Wine prefix with the DLL, profiles, PipeWire drop-ins, unit
 pkgname=openthx
-pkgver=0.5.6
+pkgver=0.5.7
 pkgrel=1
 pkgdesc='THX Spatial Audio for headphones on PipeWire (engine, Wine host, app)'
 arch=('x86_64')
