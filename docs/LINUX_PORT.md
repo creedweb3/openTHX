@@ -664,6 +664,26 @@ Changes:
   the worker does not queue a mixed block below -80 dB while more than the
   cushion (plus a block and a quantum) is queued: the queue comes back to
   the cushion in every silence, and nothing that can be heard is left out.
+- Output rebuilds (`PwAudio::close_output`): a switch from Mode A to Mode B
+  removes the engine filter's two output ports, but they stayed in `ports_`
+  until their `global_remove`, and the `reconcile` in `open_output`'s sync
+  linked one of them first (`link-factory: unknown output port N (Invalid
+  argument)`, on every A -> B switch). The dropped output's ports are now
+  forgotten at once: 0 errors in 10 switches (was 3 in 3).
+- Stuck node (`StuckWatch`, `stuck.h`, `PwAudio::stuck_node`; test_stuck):
+  after Px7 S3 headphones dropped at 44.1 kHz and came back at 48 kHz, the
+  engine rebuilt its output (Mode B -> A) and PipeWire left the engine's
+  node in its error state (`error changing node state: Invalid argument`):
+  apps played into openTHX and nothing reached the headphones until the
+  engine was restarted by hand, though the engine itself ran on. The engine
+  now binds its own nodes (its filter, and the output filter in Mode B) for
+  their state, logs one entering or leaving the error state, and when one
+  stays there for 1 s the worker quits through the normal stop (the default
+  output goes back to the headphones) with exit code 1, which the unit's
+  `Restart=on-failure` restarts 2 s later. A node passing through the error
+  state during a switch is not stuck. `OPENTHX_TEST_STUCK=<ms>` makes the
+  engine's filter count as in error from <ms> after start, to test that
+  path (checked live: exit 1, one restart, playing to the Px7 again).
 - `OPENTHX_STATS=<s>`: the worker's time per wake-up (p50/p99/p99.9/max)
   and the mix queued for the data thread (the engine's output latency).
 - Tests: `tools/linux_m4/run_l4.sh` (L4), `l4_compare.py`,

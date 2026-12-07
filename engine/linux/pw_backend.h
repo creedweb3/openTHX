@@ -22,6 +22,7 @@
 #pragma once
 
 #include "../core/engine.h"
+#include "stuck.h"
 #include "tap.h"
 #include "thx_remote.h"
 
@@ -43,6 +44,7 @@ struct pw_registry;
 struct pw_filter;
 struct pw_proxy;
 struct pw_metadata;
+struct pw_node_info;
 struct spa_io_position;
 struct spa_pod;
 struct spa_dict;
@@ -71,6 +73,13 @@ public:
     // switch): rebuild the output side at the new rate, as switch_output
     // does for other headphones. Called by the worker; true when it did.
     bool follow_output_rate();
+    // One of openTHX's own nodes (the engine's filter, Mode B's output
+    // filter) has been in the server's error state for StuckWatch::kStuckMs:
+    // its id, and the server's message in `why`; 0 when none is. Nothing
+    // brings such a node back but a restart. Called by the worker.
+    // OPENTHX_TEST_STUCK=<ms> (testing the restart): the engine's filter
+    // counts as in error from <ms> after start.
+    uint32_t stuck_node(std::string &why);
 
     // AudioBackend. On Linux an AppSession's pid is the stream's node id:
     // every app stream gets its own THX instance.
@@ -158,6 +167,16 @@ public:
     void on_output_process(spa_io_position *pos);  // Mode B
     void on_core_done(uint32_t id, int seq);
 
+    // One of openTHX's own nodes, bound for its state (stuck_node).
+    struct OwnNode {
+        PwAudio *self = nullptr;
+        uint32_t id = 0;
+        pw_proxy *proxy = nullptr;
+        spa_hook listener{};
+        bool error = false;  // in the server's error state, as last reported
+    };
+    void on_own_node_info(OwnNode &n, const pw_node_info *info);
+
 private:
     struct Port {
         uint32_t node = 0;
@@ -186,6 +205,8 @@ private:
     int hp_seen_rate_ = 0;  // the headphones' own rate when the output was opened
     void close_output();
     void drop_hp_links();
+    void watch_own_nodes();  // bind filter_node_ and out_node_, let go of the rest (loop locked)
+    void unwatch_own_node(uint32_t id);
     void play(uint32_t n);  // data thread: a quantum of the mix to the output ports
 
     ThxHost &host_;
@@ -212,6 +233,9 @@ private:
     void *out_port_[2] = {};
     uint32_t sink_node_ = 0, filter_node_ = 0, out_node_ = 0, hp_node_ = 0;
     std::string hp_name_, default_sink_;
+    std::map<uint32_t, std::unique_ptr<OwnNode>> own_;  // loop lock
+    StuckWatch stuck_;                                  // loop lock
+    uint64_t started_ms_ = 0, test_stuck_ms_ = 0;       // OPENTHX_TEST_STUCK
 
     // Data thread side: taps published to the process callback.
     static constexpr int kMaxTaps = 64;

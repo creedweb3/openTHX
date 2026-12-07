@@ -85,6 +85,16 @@ const pw_node_events kNodeEvents = [] {
     return e;
 }();
 
+const pw_node_events kOwnNodeEvents = [] {
+    pw_node_events e{};
+    e.version = PW_VERSION_NODE_EVENTS;
+    e.info = [](void *data, const pw_node_info *info) {
+        auto *n = (PwAudio::OwnNode *)data;
+        n->self->on_own_node_info(*n, info);
+    };
+    return e;
+}();
+
 const pw_registry_events kRegistryEvents = [] {
     pw_registry_events e{};
     e.version = PW_VERSION_REGISTRY_EVENTS;
@@ -146,6 +156,8 @@ bool PwAudio::start(const std::string &out, int rate) {
     play_.resize((size_t)kMaxQuantum * 2);
     zeros_.assign((size_t)kBlock * kChannels, 0.0f);
     wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    started_ms_ = now_ms();
+    if (const char *t = getenv("OPENTHX_TEST_STUCK")) test_stuck_ms_ = (uint64_t)std::max(1, atoi(t));
 
     pw_init(nullptr, nullptr);
     loop_ = pw_thread_loop_new("openthx-pw", nullptr);
@@ -292,7 +304,14 @@ void PwAudio::close_output() {
     playing_.store(false);
     while (in_play_.load()) std::this_thread::yield();
     drop_hp_links();
+    // Forget the output ports now: their global_remove comes later, and a
+    // reconcile before it (open_output's sync) would link a port the server
+    // no longer has ("link-factory: unknown output port").
+    const uint32_t dropped = out_filter_ ? out_node_ : filter_node_;
+    for (auto it = ports_.begin(); it != ports_.end();)
+        it = dropped && it->second.node == dropped && it->second.output ? ports_.erase(it) : std::next(it);
     if (out_filter_) {
+        unwatch_own_node(out_node_);  // its last states are those of a node going away
         spa_hook_remove(&out_filter_hook_);
         pw_filter_destroy(out_filter_);
         out_filter_ = nullptr;
@@ -317,6 +336,57 @@ void PwAudio::drop_hp_links() {
             ++it;
         }
     }
+}
+
+// ---------------------------------------------------------------- own nodes
+
+void PwAudio::watch_own_nodes() {
+    const uint32_t mine[] = {filter_node_, out_filter_ ? out_node_ : 0};
+    for (uint32_t id : mine) {
+        if (!id || own_.count(id)) continue;
+        auto n = std::make_unique<OwnNode>();
+        n->self = this;
+        n->id = id;
+        n->proxy = (pw_proxy *)pw_registry_bind(registry_, id, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0);
+        if (!n->proxy) continue;
+        pw_node_add_listener((pw_node *)n->proxy, &n->listener, &kOwnNodeEvents, n.get());
+        own_[id] = std::move(n);
+    }
+    for (auto it = own_.begin(); it != own_.end();) {
+        uint32_t id = it->first;
+        ++it;
+        if (id != mine[0] && id != mine[1]) unwatch_own_node(id);
+    }
+}
+
+void PwAudio::unwatch_own_node(uint32_t id) {
+    auto it = own_.find(id);
+    if (it == own_.end()) return;
+    spa_hook_remove(&it->second->listener);
+    pw_proxy_destroy(it->second->proxy);
+    own_.erase(it);
+    stuck_.forget(id);
+}
+
+void PwAudio::on_own_node_info(OwnNode &n, const pw_node_info *info) {
+    bool error = info->state == PW_NODE_STATE_ERROR;
+    if (error != n.error)
+        fprintf(stderr, error ? "openthx: PipeWire put openTHX's node %u in its error state: %s\n" : "openthx: openTHX's node %u is out of its error state%s\n",
+                n.id, error && info->error ? info->error : error ? "?" : "");
+    n.error = error;
+    stuck_.seen(n.id, error, info->error ? info->error : "", now_ms());
+}
+
+uint32_t PwAudio::stuck_node(std::string &why) {
+    pw_thread_loop_lock(loop_);
+    const uint64_t now = now_ms();
+    if (test_stuck_ms_ && filter_node_ && now >= started_ms_ + test_stuck_ms_) {
+        stuck_.seen(filter_node_, true, "OPENTHX_TEST_STUCK", now);
+        test_stuck_ms_ = 0;
+    }
+    uint32_t id = stuck_.stuck(now, &why);
+    pw_thread_loop_unlock(loop_);
+    return id;
 }
 
 bool PwAudio::switch_output(const std::string &name) {
@@ -376,6 +446,7 @@ void PwAudio::stop() {
             pw_proxy_destroy(n->proxy);
         }
         nodes_.clear();
+        while (!own_.empty()) unwatch_own_node(own_.begin()->first);
         if (metadata_proxy_) {
             spa_hook_remove(&metadata_hook_);
             pw_proxy_destroy(metadata_proxy_);
@@ -463,6 +534,7 @@ void PwAudio::on_global_remove(uint32_t id) {
         if (id == hp_node_) hp_node_ = 0;
         if (id == sink_node_) sink_node_ = 0;
     }
+    unwatch_own_node(id);
     ports_.erase(id);
     // A link going away needs no reaction here: an app stream being torn
     // down loses its links before its ports, and relinking those would fail.
@@ -581,6 +653,7 @@ void PwAudio::reconcile() {
         uint32_t id = pw_filter_get_node_id(out_filter_);
         if (id != SPA_ID_INVALID) out_node_ = id;
     }
+    watch_own_nodes();
     uint32_t out_node = out_filter_ ? out_node_ : filter_node_;
     if (!hp_node_) {  // the headphones came back
         for (auto &[id, n] : nodes_)

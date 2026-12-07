@@ -32,5 +32,6 @@ dist/
 engine/linux/test_mfx
 engine/linux/test_queue
 engine/linux/test_speed
+engine/linux/test_stuck
 profiles/icons/
 profiles/control.token

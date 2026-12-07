@@ -292,6 +292,7 @@ int main(int argc, char **argv) {
     uint32_t warned_rate = 0, warned_hp_rate = 0;
     unsigned logged_underruns = 0, logged_glitches = 0;
     bool rt_done = false;
+    int exit_code = 0;
     std::vector<double> busy;  // OPENTHX_STATS: the worker's time per wake-up, us
     double stats_at = now_us() / 1000;
     while (!quit) {
@@ -394,6 +395,16 @@ int main(int argc, char **argv) {
                 }
             }
             audio.follow_output_rate();
+            // A node of ours stuck in PipeWire's error state: the apps play
+            // into openTHX and nothing reaches the headphones. Nothing in here
+            // brings it back; a fresh start does (systemd's Restart=on-failure).
+            std::string why;
+            if (uint32_t node = audio.stuck_node(why)) {
+                fprintf(stderr, "openthx: openTHX's node %u has been in PipeWire's error state for %llu ms (%s): quitting to be restarted\n",
+                        node, (unsigned long long)StuckWatch::kStuckMs, why.c_str());
+                exit_code = 1;
+                quit = true;
+            }
             follow_rate();
             eng.on_output_mode();
             eng.handle_import();
@@ -461,5 +472,5 @@ int main(int argc, char **argv) {
     audio.stop();
     server.join();
     console.detach();
-    return 0;
+    return exit_code;
 }
